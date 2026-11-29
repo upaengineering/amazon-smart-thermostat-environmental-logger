@@ -945,6 +945,113 @@ test("reports authorization and rate limits without passive fallback or a schedu
   }
 });
 
+test("classifies discovery errors in both GraphQL response formats", async t => {
+  const discovery = listed([discoveredDevice(options.endpointId)]);
+  const [result] = await discovery.json();
+  const authorization = { extensions: { code: "UNAUTHENTICATED" }, message: "Synthetic private detail" };
+  const throttled = { errorType: "THROTTLED", message: "Synthetic private detail" };
+  const rejected = { extensions: { code: "GRAPHQL_VALIDATION_FAILED" }, message: "Synthetic private detail" };
+  const cases = [
+    { name: "authorization", errors: [authorization], message: /authorization failed/ },
+    { name: "rate limit", errors: [throttled], message: /rate limited.*600 s/, wait: true },
+    { name: "mixed authorization and rate limit", errors: [throttled, authorization], message: /authorization failed/, wait: true },
+    { name: "validation", errors: [rejected], fallback: true },
+  ];
+
+  for (const status of [200, 400, 422]) {
+    for (const batched of [true, false]) {
+      for (const { name, errors, message, wait, fallback } of cases) {
+        const format = batched ? "batch" : "object";
+        await t.test("HTTP " + status + " " + format + " " + name, async () => {
+          let now = 0;
+          const calls = [];
+          const body = { ...result, errors };
+          const { browser, timers, messages } = fixture(async (_url, init) => {
+            const [{ operationName }] = JSON.parse(init.body);
+            calls.push([operationName, now]);
+            if (calls.length === 1) return {
+              ok: status === 200, status,
+              headers: new Headers(wait ? { "Retry-After": "600" } : {}),
+              json: async () => batched ? [body] : body,
+            };
+            return operationName === "DiscoverThermostats" ? discovery : ok();
+          });
+          browser.performance.now = () => now;
+          const original = browser.fetch;
+          const logger = createTestLogger(browser);
+          const starting = logger.start();
+          await flush();
+          assert.deepEqual(calls, [["DiscoverThermostats", 0]]);
+          assert.equal(await logger.count(), 0);
+          if (fallback) {
+            assert.equal(logger.status().phase, "discovering");
+            assert.notEqual(browser.fetch, original);
+            assert.equal(logger.stop(), true);
+          } else {
+            assert.equal(logger.status().phase, "idle");
+            assert.match(logger.status().lastError, message);
+          }
+          assert.equal(await starting, false);
+          assert.equal(browser.fetch, original);
+          assert.equal(timers.size, 0);
+          assert.doesNotMatch(messages.join("\n"), /Synthetic private detail/);
+          assert.doesNotMatch(logger.status().lastError ?? "", /Synthetic private detail/);
+          if (!wait) return;
+
+          now = 599_999;
+          assert.equal(await logger.start(), false);
+          assert.equal(await logger.start(options), false);
+          assert.match(logger.status().lastError, /Wait 1 s/);
+          assert.deepEqual(calls, [["DiscoverThermostats", 0]]);
+          assert.equal(await logger.count(), 0);
+          assert.equal(timers.size, 0);
+          now = 600_000;
+          assert.equal(await logger.start(), true);
+          await flush();
+          assert.deepEqual(calls, [
+            ["DiscoverThermostats", 0], ["DiscoverThermostats", 600_000], ["ReadEnvironment", 600_000],
+          ]);
+          assert.equal(logger.status().phase, "running");
+          assert.equal(await logger.count(), 1);
+          assert.equal(logger.stop(), true);
+          await flush();
+          assert.equal(timers.size, 0);
+        });
+      }
+    }
+  }
+});
+
+test("keeps successful discovery and measurement responses restricted to a GraphQL batch", async () => {
+  const discovery = listed([discoveredDevice(options.endpointId)]);
+  const [result] = await discovery.json();
+  const calls = [];
+  const { browser, timers } = fixture(async (_url, init) => {
+    const [{ operationName }] = JSON.parse(init.body);
+    calls.push(operationName);
+    if (calls.length === 1) return { ...ok(), json: async () => result };
+    return operationName === "DiscoverThermostats" ? discovery : { ...ok(), json: async () => payload[0] };
+  });
+  const logger = createTestLogger(browser);
+  const starting = logger.start();
+  await flush();
+  assert.equal(logger.status().phase, "idle");
+  assert.equal(await starting, false);
+  assert.match(logger.status().lastError, /could not complete thermostat discovery/);
+  assert.deepEqual(calls, ["DiscoverThermostats"]);
+  assert.equal(await logger.count(), 0);
+  assert.equal(timers.size, 0);
+
+  assert.equal(await logger.start(), true);
+  await flush();
+  assert.deepEqual(calls, ["DiscoverThermostats", "DiscoverThermostats", "ReadEnvironment"]);
+  assert.equal(await logger.count(), 0);
+  assert.match(logger.status().lastError, /Invalid GraphQL response/);
+  assert.equal(logger.stop(), true);
+  await flush();
+  assert.equal(timers.size, 0);
+});
+
 test("ignores a late successful lookup after cancellation or timeout", async () => {
   for (const interruption of ["cancel", "timeout"]) {
     let finish;

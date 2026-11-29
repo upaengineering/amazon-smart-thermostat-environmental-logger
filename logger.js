@@ -148,7 +148,7 @@
     if ([404, 405, 501].includes(response.status)) return { kind: "fallback" };
     const payload = await response.json().catch(() => null);
     const result = graphqlResult(payload);
-    const { kind, rateLimited } = graphqlErrorKind(result?.errors, { discovery: true });
+    const { kind, rateLimited } = graphqlErrorKind((result ?? payload)?.errors, { discovery: true });
     if (kind === "auth") return { kind, rateLimited, retryAfter };
     if (kind === "rate") return { kind, retryAfter };
     if ([400, 422].includes(response.status) || kind === "invalid") return { kind: "fallback" };
