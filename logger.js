@@ -112,6 +112,28 @@
     return Array.from(candidates, ([id, name]) => ({ id, name }));
   }
 
+  function graphqlErrorKind(errors, { discovery = false } = {}) {
+    if (!Array.isArray(errors) || !errors.length) return null;
+    const kinds = errors.map(error => {
+      const codes = [error?.extensions?.code, error?.extensions?.http?.status, error?.errorType]
+        .filter(code => typeof code === "string" || typeof code === "number")
+        .map(code => String(code).trim().toUpperCase());
+      const message = typeof error?.message === "string" ? error.message.trimStart() : "";
+      if (codes.some(code => ["401", "403", "UNAUTHENTICATED", "UNAUTHORIZED", "FORBIDDEN", "ACCESS_DENIED"].includes(code))
+          || /^(?:unauthorized|unauthenticated|forbidden|access denied)\b/i.test(message)) return "auth";
+      if (codes.some(code => ["429", "THROTTLED", "RATE_LIMITED", "RATE_LIMIT_EXCEEDED", "TOO_MANY_REQUESTS"].includes(code))
+          || /^(?:rate limit|too many requests|throttl)/i.test(message)) return "rate";
+      if (codes.some(code => /^(?:GRAPHQL_)?(?:VALIDATION|PARSE)_?(?:FAILED|ERROR)$/.test(code))
+          || /^(?:Cannot query field|Unknown argument|Syntax Error|Validation error of type)\b/i.test(message)) return "invalid";
+      return "temporary";
+    });
+    if (kinds.includes("auth")) return "auth";
+    if (kinds.includes("rate")) return "rate";
+    // Discovery falls back for a rejected query, while polling stops on any permanent query error.
+    const invalid = discovery ? kinds.every(kind => kind === "invalid") : kinds.includes("invalid");
+    return invalid ? "invalid" : "temporary";
+  }
+
   async function listThermostats(browser, signal) {
     const response = await requestGraphql(browser, discoveryBody, signal);
     const retryAfter = response.headers?.get("Retry-After");
@@ -120,20 +142,11 @@
     if ([404, 405, 501].includes(response.status)) return { kind: "fallback" };
     const payload = await response.json().catch(() => null);
     const result = Array.isArray(payload) && payload.length === 1 ? payload[0] : null;
-    const errors = Array.isArray(result?.errors) ? result.errors : [];
-    const codes = errors.flatMap(error => [error?.extensions?.code, error?.extensions?.http?.status, error?.errorType].map(String));
-    if (codes.some(code => ["401", "403", "UNAUTHENTICATED", "UNAUTHORIZED", "FORBIDDEN", "ACCESS_DENIED"].includes(code))
-        || errors.some(error => /^(?:unauthorized|unauthenticated|forbidden|access denied)\b/i.test(error?.message ?? ""))) {
-      return { kind: "auth" };
-    }
-    if (codes.some(code => ["429", "THROTTLED", "RATE_LIMITED", "RATE_LIMIT_EXCEEDED", "TOO_MANY_REQUESTS"].includes(code))
-        || errors.some(error => /^(?:rate limit|too many requests|throttl)/i.test(error?.message ?? ""))) {
-      return { kind: "rate", retryAfter };
-    }
-    if ([400, 422].includes(response.status) || (errors.length && errors.every(error =>
-      ["GRAPHQL_VALIDATION_FAILED", "GRAPHQL_PARSE_FAILED"].includes(error?.extensions?.code)
-      || /^(?:Cannot query field|Unknown argument)\b/.test(error?.message ?? "")))) return { kind: "fallback" };
-    if (!response.ok || !result?.data || (result.errors != null && (!Array.isArray(result.errors) || errors.length))) {
+    const kind = graphqlErrorKind(result?.errors, { discovery: true });
+    if (kind === "auth") return { kind };
+    if (kind === "rate") return { kind, retryAfter };
+    if ([400, 422].includes(response.status) || kind === "invalid") return { kind: "fallback" };
+    if (!response.ok || !result?.data || (result.errors != null && (!Array.isArray(result.errors) || kind))) {
       return { kind: "failed" };
     }
     const candidates = thermostatCandidates(result.data.listEndpoints);
@@ -176,26 +189,35 @@
 
   class ThermostatNotFoundError extends Error {}
   class UnsupportedThermostatError extends Error {}
+  class GraphqlResponseError extends Error {
+    constructor(message, kind = "temporary") {
+      super(message);
+      this.kind = kind;
+    }
+  }
 
   function parseResponse(batch, timestamp, { requireMeasurementProperties = false } = {}) {
-    const payload = Array.isArray(batch) ? batch[0] : null;
+    const payload = Array.isArray(batch) && batch.length === 1 ? batch[0] : null;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-      throw new Error("Invalid GraphQL response");
+      throw new GraphqlResponseError("Invalid GraphQL response");
     }
     if (payload.errors != null && (!Array.isArray(payload.errors) || payload.errors.length)) {
-      throw new Error("GraphQL returned errors");
+      throw new GraphqlResponseError("GraphQL returned errors", graphqlErrorKind(payload.errors) ?? "temporary");
     }
     if (!payload.data || typeof payload.data !== "object" || Array.isArray(payload.data)) {
-      throw new Error("GraphQL response is missing data");
+      throw new GraphqlResponseError("GraphQL response is missing data");
     }
 
     const device = payload.data.endpoint;
     if (device === null) throw new ThermostatNotFoundError("GraphQL response is missing the thermostat endpoint");
     if (!device || typeof device !== "object" || Array.isArray(device)) {
-      throw new Error("GraphQL response is missing the thermostat endpoint");
+      throw new GraphqlResponseError("GraphQL response is missing the thermostat endpoint");
+    }
+    if (!Array.isArray(device.features)) {
+      throw new GraphqlResponseError("GraphQL response is missing thermostat features");
     }
     const properties = new Map();
-    for (const feature of Array.isArray(device.features) ? device.features : []) {
+    for (const feature of device.features) {
       if (!Array.isArray(feature?.properties)) continue;
       for (const property of feature.properties) {
         const type = property?.__typename;
@@ -244,8 +266,11 @@
 
   function csvLine(row) {
     return fields.map(field => {
-      const cell = String(row[field] ?? "");
-      return /[",\r\n]/.test(cell) ? '"' + cell.replaceAll('"', '""') + '"' : cell;
+      const value = row[field];
+      const formulaPrefix = typeof value === "string" &&
+        /^(?:[\t\r\n]|[\s\p{Cc}\p{Cf}]*[=+\-@＝＋－＠])/u.test(value);
+      const cell = (formulaPrefix ? "'" : "") + String(value ?? "");
+      return formulaPrefix || /[",\r\n]/.test(cell) ? '"' + cell.replaceAll('"', '""') + '"' : cell;
     }).join(",");
   }
 
@@ -1417,6 +1442,7 @@
       if (status.failure === "rate") return "Alexa rate limited";
       if (status.failure === "thermostat") return "Thermostat unavailable";
       if (status.failure === "unsupported") return "Thermostat unsupported";
+      if (status.failure === "query") return "Measurement query rejected";
       if (status.failure) return "Start failed";
       if (status.otherTabBusy) return "In use in another tab";
     }
@@ -3177,6 +3203,7 @@
       const controller = new AbortController();
       run.controller = controller;
       let expired = false;
+      let retryAfter;
       const timeout = browser.setTimeout(() => {
         expired = true;
         controller.abort();
@@ -3188,6 +3215,7 @@
         });
         if (run.stopped) return;
         if (expired) throw backoff(run, "Request timed out");
+        retryAfter = response.headers?.get("Retry-After");
         if (response.status === 401 || response.status === 403) {
           failure = "auth";
           stopOnError(run, "Alexa authorization failed (HTTP " + response.status + "). Check that you are signed in");
@@ -3199,7 +3227,7 @@
         }
         if (response.status === 429 || (response.status >= 500 && response.status < 600)) {
           const reason = response.status === 429 ? " (rate limit)" : "";
-          throw backoff(run, "Alexa HTTP " + response.status + reason, response.headers?.get("Retry-After"));
+          throw backoff(run, "Alexa HTTP " + response.status + reason, retryAfter);
         }
         if (!response.ok) throw new Error("Alexa HTTP error " + response.status);
         const timestamp = new Date().toISOString();
@@ -3249,6 +3277,20 @@
           if (error instanceof ThermostatNotFoundError) {
             thermostatUnavailable(run);
             return;
+          }
+          if (error instanceof GraphqlResponseError) {
+            if (error.kind === "auth") {
+              failure = "auth";
+              stopOnError(run, "Alexa authorization failed (GraphQL). Check that you are signed in");
+              return;
+            }
+            if (error.kind === "invalid") {
+              failure = "query";
+              stopOnError(run, "Alexa rejected the measurement query. Check for a logger update");
+              return;
+            }
+            const reason = error.kind === "rate" ? "Alexa GraphQL rate limit" : error.message;
+            error = backoff(run, reason, retryAfter);
           }
           lastError = error.message;
           refreshPresentation();

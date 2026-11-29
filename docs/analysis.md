@@ -58,6 +58,10 @@ py -m venv .venv
 
 Replace the sample path with your CSV path in quotes. Open the generated `thermostat_plot.png`. To choose an output path, add `--output "your-plot.png"`. The current ten-column sample uses synthetic five-minute polling over eight hours, with repeated sensor reports, a 20-minute gap, legacy cooling blanks, and `UNKNOWN` states. The commands above use a six-minute gap threshold. [Current sample CSV](../examples/sample_data_v0.9.3.csv) · [Eight-column sample](../examples/sample_data_v0.9.1.csv)
 
+The temperature plot uses the latest valid reading's unit for the whole chart and leaves gaps where measurements are missing. Conversion is limited to the plot. The source CSV and the report's per-unit statistics retain the original measurements.
+
+Create a `private/` directory and keep real CSVs, PNG plots, JSON analysis reports, sampling-phase outputs, and diagnostic logs there. Git ignores this directory and PNGs outside the reviewed image paths. For example, use `private/measurements.csv` with `--output private/temperature.png --json-output private/summary.json`, or use `private/phase_comparison` as the downsampling output directory.
+
 The chart below comes from the seven-column compatibility sample at a 10-minute gap threshold. [Legacy sample CSV](../examples/sample_data.csv)
 
 ![Temperature, humidity, and heater-state charts using synthetic data](../examples/sample_plot.png)

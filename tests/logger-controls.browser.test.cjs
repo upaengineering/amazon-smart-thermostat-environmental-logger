@@ -313,14 +313,61 @@ test("holds the Live axis during a drag while new captures update the latest rea
   }, [200, { json: next }]);
 });
 
+test("stops on GraphQL authorization or query rejection without saving error responses to IndexedDB", async t => {
+  const authorization = { extensions: { code: "UNAUTHENTICATED" }, message: "Synthetic private error" };
+  const throttled = { errorType: "THROTTLED" };
+  const validation = { extensions: { code: "GRAPHQL_VALIDATION_FAILED" } };
+  for (const [name, priorRows, errors, phase] of [
+    ["authorization at startup", 0, [authorization], /^Sign-in required$/],
+    ["authorization takes priority during logging", 1, [throttled, authorization], /^Sign-in required$/],
+    ["validation failure during logging", 1, [validation], /^Measurement query rejected$/],
+  ]) {
+    await t.test(name, () => withControls(async (open, requests) => {
+      const page = await open();
+      assert.equal(await startConsole(page), true);
+      if (priorRows) {
+        await waitForText(page, "total", /^1$/);
+        await page.clock.fastForward(61_000);
+      }
+      await waitForText(page, "phase", phase);
+      assert.doesNotMatch(await controls(page).host.locator("#loggerFeedback").textContent(), /Synthetic private error/);
+      await page.clock.fastForward(601_000);
+      assert.equal(requests.polls, priorRows + 1);
+      assert.equal(await page.evaluate(() => roomLogger.count()), priorRows);
+    }, [...Array(priorRows).fill(200), {
+      json: [{ ...sample[0], errors }], headers: { "Retry-After": "600" },
+    }]));
+  }
+});
+
+test("respects Retry-After on HTTP 200 GraphQL throttling before saving the next valid response", async () => {
+  await withControls(async (open, requests) => {
+    const page = await open();
+    assert.equal(await startConsole(page), true);
+    await waitForText(page, "phase", /^Waiting to retry$/);
+    await waitForText(page, "loggerFeedback", /600 s/);
+    await page.clock.fastForward(590_000);
+    assert.equal(requests.polls, 1);
+    assert.equal(await page.evaluate(() => roomLogger.count()), 0);
+    await page.clock.fastForward(11_000);
+    await waitForText(page, "phase", /^Recording$/);
+    assert.equal(requests.polls, 2);
+    assert.equal(await page.evaluate(() => roomLogger.count()), 1);
+  }, [{
+    json: [{ ...sample[0], errors: [{ extensions: { http: { status: 429 } } }] }],
+    headers: { "Retry-After": "600" },
+  }, 200]);
+});
+
 test("shows acquisition failures in every view until a retry saves a measurement", async t => {
   const status = /^Acquisition failed · Retrying$/;
-  for (const [name, reply, message] of [
-    ["GraphQL errors", { json: [{ errors: [{ message: "Synthetic failure" }] }] }, /GraphQL returned errors/],
+  for (const [name, reply, message, backoff] of [
+    ["GraphQL errors", { json: [{ errors: [{ message: "Synthetic failure" }] }] }, /GraphQL returned errors/, true],
     ["invalid JSON", { contentType: "application/json", body: "{" }, /Alexa returned invalid JSON/],
     ["HTTP 400", 400, /Alexa HTTP error 400/],
   ]) {
     await t.test(name, async () => {
+      const waiting = backoff ? /^Waiting to retry$/ : status;
       let arrived;
       let release;
       const arrival = new Promise(resolve => { arrived = resolve; });
@@ -337,27 +384,30 @@ test("shows acquisition failures in every view until a retry saves a measurement
         await waitForText(page, "total", /^1$/);
         await page.clock.fastForward(61_000);
         await waitForText(page, "loggerFeedback", message);
-        await waitForText(page, "phase", status);
+        await waitForText(page, "phase", waiting);
         assert.equal(await page.evaluate(() => roomLogger.count()), 1);
         await page.clock.fastForward(30_000);
         assert.equal(requests.polls, 2);
 
         await view.host.getByRole("button", { name: "Minimize dashboard" }).click();
         assert.equal(await view.host.locator("#phase").isVisible(), true);
-        assert.match(await view.host.locator("#phase").textContent(), status);
+        assert.match(await view.host.locator("#phase").textContent(), waiting);
         await page.evaluate(() => roomLogger.hide());
-        assert.match(await view.launcher.textContent(), /Acquisition failed · Retrying/);
+        assert.match(await view.launcher.textContent(), backoff ? /Waiting to retry/ : /Acquisition failed · Retrying/);
         await Promise.all([
           page.waitForResponse(origin + "/nexus/v1/graphql"),
-          page.clock.fastForward(31_000),
+          page.clock.fastForward(backoff ? 91_000 : 31_000),
         ]);
         assert.equal(requests.polls, 3);
-        assert.match(await view.launcher.textContent(), /Acquisition failed · Retrying/);
+        if (backoff) {
+          await page.waitForFunction(() => roomLogger.status().lastError?.includes("240 s"));
+        }
+        assert.match(await view.launcher.textContent(), backoff ? /Waiting to retry/ : /Acquisition failed · Retrying/);
         await view.launcher.click();
         await view.host.getByRole("button", { name: "Restore dashboard" }).click();
-        await waitForText(page, "phase", status);
+        await waitForText(page, "phase", waiting);
         try {
-          await page.clock.fastForward(61_000);
+          await page.clock.fastForward(backoff ? 241_000 : 61_000);
           await arrival;
           await waitForText(page, "phase", status);
           assert.equal(await page.evaluate(() => roomLogger.count()), 1);

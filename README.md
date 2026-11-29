@@ -4,7 +4,7 @@ Record and review temperature, relative humidity, and primary heating and coolin
 
 ![Monitor showing recent temperature, humidity, heating, and cooling using synthetic readings](docs/images/dashboard-monitor.png)
 
-This independent project is unaffiliated with Amazon and uses a read-only, unofficial Alexa Web interface. Changes to Alexa Web can interrupt the logger or make it stop working. Basic operation and the cooling `OFF` display were confirmed on a real Amazon Smart Thermostat. Cooling ON stages and transitions remain unverified on hardware. [Verification history](docs/development.md#verification-history)
+This is an independent, experimental open-source research project that uses an unofficial Alexa Web interface. Basic operation and the cooling `OFF` display were confirmed on a real Amazon Smart Thermostat. Cooling ON stages and transitions remain unverified on hardware. [Verification history](docs/development.md#verification-history)
 
 ## Why use this logger?
 
@@ -12,13 +12,21 @@ Turn your existing Amazon Smart Thermostat into an environmental data logger. Th
 
 Compare temperature, relative humidity, heating, and cooling on a shared timeline. Review days or weeks of history, zoom into an individual cycle, and switch between heating and cooling duty cycle, estimated runtime, and average ON and OFF durations. The dashboard handles daily use without programming or Python. Measurements stay in your browser and you can export them as CSV for your own analysis.
 
-## Requirements
+## Try the analysis offline
+
+Use the synthetic CSV and local Python tools to make charts and inspect the statistics without connecting to an Amazon account. The screenshots in this README also use synthetic data. [Analysis guide](docs/analysis.md#run-the-python-analysis) · [Synthetic CSV](examples/sample_data_v0.9.3.csv) · [Sample plot](examples/sample_plot.png)
+
+## Before using Alexa Web
+
+This project is unaffiliated with Amazon. Read-only, noncommercial use alone does not establish permission to collect data automatically. Amazon's restrictions on automated data collection and its terms for agents may apply. Run live logging only if you can establish that the applicable terms or permission from Amazon allow it. Service changes, rate limits, or access restrictions may interrupt logging. The MIT License covers this project's code and grants no access rights to Amazon services. [Amazon Conditions of Use](https://digprjsurvey.amazon.com/csad/help/node/GLSBYFE9MGKKQXXM) · [Alexa Terms of Use](https://digprjsurvey.amazon.com/csad/help/node/201809740)
+
+### Requirements for live logging
 
 - An Amazon Smart Thermostat and an Amazon account that can open its controls in Alexa Web.
 - Desktop Chrome or Edge on Windows or macOS. Compatibility with other devices, browsers, and operating systems is unverified.
 - An internet connection throughout recording.
 
-### For long recordings
+### Browser and power settings for permitted recordings
 
 - Keep the browser running and the Alexa Web tab open. You can close Developer Tools and minimize or close the logger dashboard.
 - Keep the computer awake. Disable automatic sleep and hibernation during recording. The display can turn off.
@@ -31,11 +39,11 @@ Compare temperature, relative humidity, heating, and cooling on a shared timelin
 
 ## Quick Start
 
-Code pasted into Developer Tools runs with access to the signed-in page and its site storage. Review the source and paste code only from a source you trust.
+Code run in Developer Tools has the permissions of the signed-in page. Verify the source and distribution before running it. Stop if you cannot establish what the code does or trust where it came from. Treat browser security warnings as a reason to pause and review. [Chrome DevTools guidance on self-XSS](https://developer.chrome.com/blog/self-xss)
 
 1. Sign in to Alexa Web with the account that has your thermostat. [Alexa Web](https://alexa.amazon.com/)
 2. In a separate tab, open the logger source and review it. Use GitHub's copy button, or open **Raw** and copy the entire file with **Ctrl+A**, then **Ctrl+C** on Windows, or **Command+A**, then **Command+C** on Mac. [logger.js](logger.js)
-3. Return to the Alexa Web tab. Open Developer Tools with **Ctrl+Shift+I** on Windows or **Command+Option+I** on Mac, then select **Console**. Follow any browser safety prompts, then paste the entire logger into the Console and press **Enter**. The dashboard opens and shows any saved history.
+3. Return to the Alexa Web tab. Open Developer Tools with **Ctrl+Shift+I** on Windows or **Command+Option+I** on Mac, then select **Console**. Paste the complete, reviewed logger code and press **Enter**. Stop if the browser warns against pasting. The dashboard opens and shows any saved history.
 4. In **Monitor**, choose **1 minute**, **5 minutes**, or **10 minutes** under **Polling interval**, then select **Start logging**. The default is one minute.
 5. Wait for **Finding thermostat**. If Alexa returns a complete list with one eligible thermostat, recording starts automatically. If there are several, choose one and select **Use thermostat**. **Cancel** ends detection or selection.
 6. Look for **Recording** in the title bar. Check that **Saved readings** increases and **Last recorded** updates. Select **Stop logging** when finished. Once a reading has been saved, **Start logging** on the same page can reuse the thermostat until you reload the page.
@@ -69,7 +77,7 @@ The dashboard checks stored recording intervals and session boundaries when iden
 
 ## Example use cases
 
-1. **Monitor overnight temperature and humidity.** Start logging before bed and leave the Alexa Web tab open and the computer awake. The next morning, choose **12h** and drag over the overnight hours. Use **24h** if you need an earlier start, and hover over the traces to check readings at specific times.
+1. **Review overnight temperature and humidity.** With an overnight recording, choose **12h** and drag over the overnight hours. Use **24h** if you need an earlier start, and hover over the traces to check readings at specific times.
 2. **Investigate humidity changes during heating cycles.** Use **6h** or **24h** and zoom into several heating cycles. Use the heating track to find reported ON and OFF periods, then hover over nearby humidity and temperature readings to see how they changed.
 3. **Evaluate indoor humidity before and after using a humidifier.** Note when you switch it on. In **24h** or a longer range, drag over equal-length periods before and after that time. Use **Zoom back** between selections. Compare relative humidity and check the temperature over the same windows.
 4. **Compare heating before and after changing thermostat settings.** Note the change time and keep the polling interval consistent. Use **24h** or **7 days** and zoom into equal-length windows on either side. Compare **Heating duty cycle**, **Estimated heating time**, **Avg. ON duration**, **Avg. OFF duration**, and **Completed heating cycles**. Check **Heating data coverage** for both windows, under **Measurement Details** if it is absent from the main summary.
@@ -98,7 +106,7 @@ The logger reads primary heating and cooling. Fan activity, auxiliary heat, and 
 
 Open **Data Management** to view your saved count and estimated data size. You can download CSV exports and JSON backups during recording. [Data Management screen](docs/images/dashboard-data.png)
 
-- **Export CSV** downloads `thermostat_environment_log.csv` for Excel, Numbers, LibreOffice, or other tools. Leave the date bounds blank to export all measurements. CSV keeps the original eight columns first and adds `cooler` and `cooler_raw`.
+- **Export CSV** downloads `thermostat_environment_log.csv` for Excel, Numbers, LibreOffice, or other tools. Leave the date bounds blank to export all measurements. CSV keeps the original eight columns first and adds `cooler` and `cooler_raw`. Formula-like strings may be prefixed to reduce spreadsheet risk. Use a JSON backup to inspect the original values. [CSV export details](docs/logger-reference.md#privacy-and-storage)
 - **Backup / Restore** contains **Download backup**, which saves all measurements and their recording metadata in a version 3 JSON file. The restore button becomes available when logging has stopped in every tab and a JSON file is selected. Select **Restore from backup** and confirm to replace the current history. Restore also accepts version 1 and 2 backups.
 - **Delete measurements** contains **Review deletion**, which previews the number of readings to remove before you confirm. Stop logging in every tab before deleting or resetting data. Clearing Alexa Web site data also removes the logger's saved history.
 
@@ -110,6 +118,7 @@ Open **Data Management** to view your saved count and estimated data size. You c
 | Discovery timed out | Select **Start logging** to retry. If the **Action required** fallback appears, open the thermostat controls in that tab. |
 | **In use in another tab** | Stop recording there, or wait for its storage operation to finish. |
 | **Sign-in required** | Sign in again and confirm you can open the thermostat controls. If Alexa Web reloaded, paste the logger again before you start. |
+| **Measurement query rejected** | Check for a compatible logger update. |
 | **Alexa rate limited** | Wait for the time shown, then select **Start logging** again. Discovery does not retry on its own. |
 | **Waiting to retry** or **Acquisition failed · Retrying** | Let the logger retry. **Recording** returns after a successful save. |
 | **Cannot read measurements** | The dashboard could not load history. Recording can continue if saves still work. Reopen the dashboard to retry, and check **Data Management** for storage status. |
@@ -117,7 +126,7 @@ Open **Data Management** to view your saved count and estimated data size. You c
 
 ### Privacy and bug reports
 
-CSV exports, JSON backups, screenshots, and diagnostic output can reveal household readings and activity. Review what you share and use synthetic examples when possible. Measurements stay in the Alexa Web site storage of the current browser profile, where code running on that site can access them. [Privacy and recovery details](docs/logger-reference.md#privacy-and-storage)
+CSV exports, JSON backups, screenshots, and diagnostic output can reveal household readings and activity. Review what you share and use synthetic examples when possible. Measurements stay in the Alexa Web site storage of the current browser profile, where code running on that site can access them. Changing Amazon accounts in the same profile, including on a shared computer, can leave the previous account's history visible. Use separate browser profiles to keep household or account histories apart. [Privacy and recovery details](docs/logger-reference.md#privacy-and-storage)
 
 Use [GitHub Issues](https://github.com/upaengineering/amazon-smart-thermostat-environmental-logger/issues) for questions and bug reports.
 

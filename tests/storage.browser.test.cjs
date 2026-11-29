@@ -326,6 +326,20 @@ test("restores version 2 and round-trips version 3 cooling without filling legac
   });
 });
 
+test("protects CSV cells from a restored backup while preserving the original IndexedDB and JSON values", async () => {
+  await session(async page => {
+    const row = { ...oldRows[0], temperature: -12.5, humidity: 40, heater: null, temperature_sample: null,
+      heater_raw: '=SUM("1",2)\n', cooler: null, cooler_raw: "　＠SUM(1)" };
+    const source = backupV3([{ row }]);
+    await confirmed(page, () => page.evaluate(text => roomLogger.restore(text), JSON.stringify(source)));
+    const csv = await downloadText(page, () => page.evaluate(() => roomLogger.download()));
+    assert.equal(csv.split("\r\n")[1], row.timestamp + ",-12.5,CELSIUS,40,,,,\"'=SUM(\"\"1\"\",2)\n\",,\"'　＠SUM(1)\"");
+    assert.deepEqual(await data(page), [row]);
+    const saved = await downloadText(page, () => page.evaluate(() => roomLogger.backup()));
+    assert.deepEqual(JSON.parse(saved), source);
+  });
+});
+
 test("shares committed samples across tabs without repeating range reads and blocks concurrent writes", async () => {
   await session(async (page, newPage, recorded) => {
     const observer = await newPage();

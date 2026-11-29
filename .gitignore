@@ -11,8 +11,6 @@ playwright-report/
 test-results/
 .DS_Store
 Thumbs.db
-/thermostat_plot.png
-/plot.png
 /downsampled/
 live-schema.graphql
 
@@ -22,6 +20,7 @@ exports/
 backups/
 diagnostics/
 *.csv
+*.png
 *.json
 *.jsonl
 *.ndjson
@@ -38,6 +37,11 @@ console-*.txt
 !/examples/sample_data.csv
 !/examples/sample_data_v0.9.1.csv
 !/examples/sample_data_v0.9.3.csv
+!/examples/sample_plot.png
+!/docs/images/dashboard-action-required.png
+!/docs/images/dashboard-data.png
+!/docs/images/dashboard-historical.png
+!/docs/images/dashboard-monitor.png
 !/tests/alexa-response.json
 !/tools/graphql/validation-results.json
 

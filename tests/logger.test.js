@@ -10,6 +10,11 @@ const payload = require("./alexa-response.json");
 const options = { endpointId: "synthetic-device" };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const ok = () => ({ ok: true, status: 200, json: async () => payload });
+const graphqlFailure = (errors, retryAfter) => ({
+  ...ok(),
+  headers: new Headers(retryAfter ? { "Retry-After": retryAfter } : {}),
+  json: async () => [{ ...payload[0], errors }],
+});
 
 function fixture(fetch = async () => ok()) {
   const saved = new Map();
@@ -62,7 +67,7 @@ test("maps sensor values, units and unchanged sample timestamps", () => {
     timestamp, temperature: 68, temperature_scale: "FAHRENHEIT", humidity: 40,
     heater: "OFF", temperature_sample: sensorTime, humidity_sample: sensorTime, heater_raw: "OFF",
   });
-  const next = parseResponse([...payload, { errors: [{}] }], "2025-01-01T12:05:00Z");
+  const next = parseResponse(payload, "2025-01-01T12:05:00Z");
   assert.equal(next.temperature_sample, sensorTime);
 });
 
@@ -96,11 +101,28 @@ test("preserves missing and malformed fields as null and exposes unverified heat
 });
 
 test("rejects malformed batches, GraphQL errors and a missing endpoint", () => {
-  for (const invalid of [payload[0], [], [null]]) {
+  for (const invalid of [payload[0], [], [null], [...payload, { errors: [{}] }]]) {
     assert.throws(() => parseResponse(invalid, timestamp), /Invalid GraphQL response/);
   }
   assert.throws(() => parseResponse([{ ...payload[0], errors: [{}] }], timestamp), /GraphQL returned errors/);
   assert.throws(() => parseResponse([{ data: { endpoint: null } }], timestamp), /missing the thermostat endpoint/);
+  assert.throws(() => parseResponse([{ data: { endpoint: {} } }], timestamp), /missing thermostat features/);
+});
+
+test("protects formula-like CSV strings while leaving numeric temperatures and normal stage values intact", () => {
+  const row = { ...parseResponse(payload, timestamp), temperature: -12.5 };
+  const baseline = "timestamp,temperature,temperature_scale,humidity,heater,temperature_sample,humidity_sample,heater_raw,cooler,cooler_raw\r\n"
+    + timestamp + ",-12.5,FAHRENHEIT,40,OFF," + sensorTime + "," + sensorTime + ",OFF,,\r\n";
+  assert.equal(toCsv([row]), baseline);
+  for (const value of ["=1+2", "+1", "-1", "@SUM(1)", "\ttext", "\rtext", "\ntext",
+    "  =1", "\u0001+1", "\u200b@SUM(1)", "　－1", "＝1", "＋1", "＠SUM(1)", '=SUM("1",2)\n']) {
+    const escaped = "\"'" + value.replaceAll('"', '""') + '"';
+    const csv = toCsv([{ ...row, heater_raw: value, cooler_raw: value }]);
+    assert.equal(csv, baseline.replace(",OFF,,\r\n", "," + escaped + ",," + escaped + "\r\n"));
+  }
+  for (const value of ["OFF", "ON", "STAGE_1", "STAGE_2", "STAGE_3", "UNKNOWN", -1]) {
+    assert.ok(toCsv([{ ...row, heater_raw: value, cooler_raw: value }]).endsWith("," + value + ",," + value + "\r\n"));
+  }
 });
 
 test("appends cooling columns and leaves them empty for old rows", () => {
@@ -340,6 +362,141 @@ test("honors an HTTP-date Retry-After on service unavailable", async t => {
   await flush();
   assert.match(logger.status().lastError, /HTTP 503.*600 s/);
   assert.deepEqual([...timers.values()].map(timer => timer.delay), [600_000]);
+  logger.stop();
+  await flush();
+});
+
+test("stops on HTTP 200 GraphQL authorization errors and prioritizes them over rate limits", async () => {
+  const authErrors = [
+    { extensions: { code: "UNAUTHENTICATED" } },
+    { errorType: "UNAUTHORIZED" },
+    { extensions: { http: { status: 401 } } },
+    { extensions: { http: { status: "403" } } },
+    { extensions: { code: "FORBIDDEN" } },
+    { extensions: { code: "ACCESS_DENIED" } },
+    { message: "Access denied: synthetic error details" },
+  ];
+  for (const [index, error] of authErrors.entries()) {
+    const initialRows = index % 2;
+    let calls = 0;
+    const { browser, timers, messages } = fixture(async () =>
+      ++calls <= initialRows ? ok() : graphqlFailure([{ extensions: { code: "THROTTLED" } }, error], "600"));
+    const logger = createTestLogger(browser);
+    await logger.start(options);
+    await flush();
+    if (initialRows) {
+      assert.equal((await logger.data()).length, 1);
+      fire(timers, 60_000);
+      await flush();
+    }
+    assert.equal(logger.status().phase, "idle");
+    assert.match(logger.status().lastError, /authorization failed .*signed in/);
+    assert.equal((await logger.data()).length, initialRows);
+    assert.equal(calls, initialRows + 1);
+    assert.equal(timers.size, 0);
+    assert.ok(messages.every(message => !message.includes("synthetic error details")));
+  }
+});
+
+test("backs off for HTTP 200 GraphQL rate limits, respects Retry-After, and resets after a saved response", async t => {
+  const base = Date.parse(timestamp);
+  let now = 0;
+  t.mock.method(Date, "now", () => base + now);
+  const replies = [
+    graphqlFailure([{ extensions: { code: "RATE_LIMITED" } }], "600"),
+    graphqlFailure([{ errorType: "RATE_LIMIT_EXCEEDED" }], new Date(base + 900_000).toUTCString()),
+    graphqlFailure([{ extensions: { http: { status: 429 } } }]),
+    ok(),
+    graphqlFailure([{ extensions: { code: "TOO_MANY_REQUESTS" } }]),
+  ];
+  let calls = 0;
+  const { browser, timers } = fixture(async () => replies[calls++]);
+  browser.performance.now = () => now;
+  const logger = createTestLogger(browser);
+  await logger.start(options);
+  for (const [delay, rows] of [[600_000, 0], [300_000, 0], [480_000, 0], [60_000, 1], [120_000, 1]]) {
+    await flush();
+    assert.equal((await logger.data()).length, rows);
+    assert.deepEqual([...timers.values()].map(timer => timer.delay), [delay]);
+    if (delay === 60_000) assert.equal(logger.status().lastError, null);
+    else assert.match(logger.status().lastError, /GraphQL rate limit.*Backoff/);
+    if (calls === replies.length) break;
+    now += delay;
+    fire(timers, delay);
+  }
+  assert.equal(logger.stop(), true);
+  await flush();
+  assert.equal(calls, 5);
+  assert.equal(timers.size, 0);
+  assert.equal(logger.status().phase, "idle");
+});
+
+test("keeps the configured interval and caps each timer for a long GraphQL Retry-After", async () => {
+  let now = 0;
+  let calls = 0;
+  const limited = retryAfter => graphqlFailure([{ message: "Too many requests: synthetic details" }], retryAfter);
+  const replies = [limited("10"), limited("3000000"), ok()];
+  const { browser, timers } = fixture(async () => replies[calls++]);
+  browser.performance.now = () => now;
+  const logger = createTestLogger(browser);
+  await logger.start({ ...options, intervalMs: 300_000 });
+  const chunk = 2_147_483_647;
+  for (const [delay, requests] of [[300_000, 1], [chunk, 2], [3_000_000_000 - chunk, 2]]) {
+    await flush();
+    assert.equal(calls, requests);
+    assert.equal((await logger.data()).length, 0);
+    assert.deepEqual([...timers.values()].map(timer => timer.delay), [delay]);
+    now += delay;
+    fire(timers, delay);
+  }
+  await flush();
+  assert.equal(calls, 3);
+  assert.equal((await logger.data()).length, 1);
+  logger.stop();
+  await flush();
+});
+
+test("stops on permanent GraphQL validation and parse errors without reporting raw details", async () => {
+  for (const error of [
+    { extensions: { code: "GRAPHQL_VALIDATION_FAILED" }, message: "Synthetic private details" },
+    { errorType: "GRAPHQL_PARSE_FAILED" },
+    { errorType: "ValidationError" },
+    { message: "Cannot query field synthetic_field" },
+  ]) {
+    const { browser, timers, messages } = fixture(async () =>
+      graphqlFailure([{ extensions: { code: "INTERNAL_SERVER_ERROR" } }, error]));
+    const logger = createTestLogger(browser);
+    await logger.start(options);
+    await flush();
+    assert.equal(logger.status().phase, "idle");
+    assert.match(logger.status().lastError, /rejected the measurement query/);
+    assert.equal(timers.size, 0);
+    assert.equal((await logger.data()).length, 0);
+    assert.ok(messages.every(message => !/private details|synthetic_field/.test(message)));
+  }
+});
+
+test("backs off on temporary or incomplete GraphQL responses without saving partial results", async () => {
+  let now = 0;
+  const replies = [
+    graphqlFailure([{ extensions: { code: { toString: null } }, message: { toString: null } }]),
+    { ...ok(), json: async () => [{ data: { endpoint: {} } }] },
+    { ...ok(), json: async () => [{ ...payload[0], errors: {} }] },
+    ok(),
+  ];
+  const { browser, timers } = fixture(async () => replies.shift());
+  browser.performance.now = () => now;
+  const logger = createTestLogger(browser);
+  await logger.start(options);
+  for (const delay of [120_000, 240_000, 480_000]) {
+    await flush();
+    assert.equal((await logger.data()).length, 0);
+    assert.deepEqual([...timers.values()].map(timer => timer.delay), [delay]);
+    now += delay;
+    fire(timers, delay);
+  }
+  await flush();
+  assert.equal((await logger.data()).length, 1);
   logger.stop();
   await flush();
 });

@@ -5,8 +5,11 @@ import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
-from analyze import Sample, load_csv, psychrometrics, summarize, timestamp
+from matplotlib.figure import Figure
+
+from analyze import Sample, load_csv, plot, psychrometrics, summarize, timestamp
 from heater_analysis import heater_state
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +92,46 @@ class AnalyzeTests(unittest.TestCase):
             self.assertIn("Estimated heater duty cycle: 62.50%", result.stdout)
             self.assertIn("Intervals longer than 600 s: 1", result.stdout)
             self.assertIn("Known heater coverage: 2400 s (61.54% of elapsed time)", result.stdout)
+
+    def test_plot_temperature_units_and_missing_values(self):
+        base = timestamp("2025-01-01T12:00:00Z")
+        celsius, fahrenheit = "CELSIUS", "FAHRENHEIT"
+        for name, readings, label, values in [
+            ("Celsius", [(0, -2, celsius), (1, 19, celsius)], "Temperature (°C)", [-2, 19]),
+            ("Fahrenheit", [(0, 28, fahrenheit), (1, 68, fahrenheit)], "Temperature (°F)", [28, 68]),
+            ("equivalent mixed readings", [(0, 20, celsius), (1, 68, fahrenheit),
+                                           (2, 20, celsius), (3, 68, fahrenheit)],
+             "Temperature (°F)", [68, 68, 68, 68]),
+            ("mixed with missing points and an acquisition gap",
+             [(0, 68, fahrenheit), (1, None, None), (2, 20, celsius),
+              (10, 21, celsius), (11, None, fahrenheit)], "Temperature (°C)", [20, None, 20, None, 21, None]),
+            ("no valid temperatures", [(0, None, None), (1, None, fahrenheit)], "Temperature", None),
+        ]:
+            with self.subTest(name=name), patch.object(Figure, "savefig", autospec=True) as save:
+                samples = [Sample(base + timedelta(minutes=minute), value, unit, None, None, None, None)
+                           for minute, value, unit in readings]
+                plot(samples, 120, "unused.png")
+                save.assert_called_once()
+                axis = save.call_args.args[0].axes[0]
+                self.assertEqual(axis.get_ylabel(), label)
+                self.assertEqual(len(axis.lines), 0 if values is None else 1)
+                if values is not None:
+                    self.assertEqual(axis.lines[0].get_ydata().tolist(), values)
+                self.assertEqual([(sample.temperature, sample.temperature_scale) for sample in samples],
+                                 [(value, unit) for _, value, unit in readings])
+
+    def test_reads_protected_raw_csv_values_and_numeric_temperatures(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "protected.csv"
+            path.write_text(EXAMPLE.read_text().splitlines()[0] + ",heater_raw,cooler,cooler_raw\n"
+                            "2025-01-01T12:00:00Z,-12.5,CELSIUS,40,,,,\"'=SUM(\"\"1\"\",2)\n\",,\"'　＠SUM(1)\"\n",
+                            encoding="utf-8")
+            [sample] = load_csv(path)
+            self.assertEqual(sample.temperature, -12.5)
+            self.assertIsNone(sample.heater)
+            self.assertIsNone(sample.cooler)
+            self.assertEqual(sample.heater_raw, "'=SUM(\"1\",2)\n")
+            self.assertEqual(sample.cooler_raw, "'　＠SUM(1)")
 
     def test_raw_counts_and_default_gap_threshold(self):
         with tempfile.TemporaryDirectory() as folder:

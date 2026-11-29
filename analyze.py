@@ -408,14 +408,21 @@ def plot(samples, gap_seconds, output):
         points.append((following.timestamp, following))
 
     times = [time for time, _ in points]
-    scales = sorted({sample.temperature_scale for sample in samples if sample.temperature is not None})
-    for scale in scales:
-        temperature.plot(times, [
-            sample.temperature if sample and sample.temperature_scale == scale else None
-            for _, sample in points
-        ], marker=".", label=scale)
-    if scales:
-        temperature.legend(loc="best")
+    units = {"CELSIUS": "°C", "FAHRENHEIT": "°F"}
+    display_scale = next((sample.temperature_scale for sample in reversed(samples)
+                          if sample.temperature is not None and sample.temperature_scale in units), None)
+
+    def display_temperature(sample):
+        if sample is None or sample.temperature is None or sample.temperature_scale not in units:
+            return None
+        if sample.temperature_scale == display_scale:
+            return sample.temperature
+        if display_scale == "FAHRENHEIT":
+            return sample.temperature * 9 / 5 + 32
+        return (sample.temperature - 32) * 5 / 9
+
+    if display_scale:
+        temperature.plot(times, [display_temperature(sample) for _, sample in points], marker=".")
     humidity.plot(times, [sample.humidity if sample else None for _, sample in points],
                   marker=".", color="#19765c")
     states = {"ON": 1, "OFF": 0, None: 2}
@@ -431,7 +438,7 @@ def plot(samples, gap_seconds, output):
         axis.set_yticks([0, 1, 2], ["OFF", "ON", "Unknown"])
         axis.set_ylim(-0.4, 2.4)
         axis.set_ylabel(channel.capitalize())
-    temperature.set_ylabel("Temperature")
+    temperature.set_ylabel(f"Temperature ({units[display_scale]})" if display_scale else "Temperature")
     humidity.set_ylabel("Humidity (%RH)")
     axes[-1].set_xlabel("Collection time (UTC)")
     locator = mdates.AutoDateLocator(tz=UTC)

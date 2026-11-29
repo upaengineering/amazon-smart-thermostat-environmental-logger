@@ -2,6 +2,8 @@
 
 [Back to the README](../README.md)
 
+For the public release, link the README to the reviewed `logger.js` at the release tag so readers can inspect the exact version before running it in Developer Tools.
+
 ## Tests and benchmarks
 
 From the repository folder, use Node.js for the logger tests and Python with [requirements.txt](../requirements.txt) installed for the analysis tests. The tests use synthetic data and do not require an Amazon account.
@@ -51,4 +53,5 @@ Screenshot contributors can use the [image filenames and capture checklist](imag
 | Checked offline for v0.9.5 | Y-axis bounds and label spacing across chart heights from 218 to 500 px. Data Management controls respond to file selection, recording in either tab, and pending operations. CSV and JSON exports work during recording. |
 | Confirmed on Alexa Web with v0.9.5 | Basic operation on a real thermostat. |
 | Checked offline for v1.0.0 | The clean snapshot passed 39 Node.js tests, 62 Playwright tests in Chromium, 19 Python tests, and static validation of all nine read-only GraphQL documents. Browser tests used synthetic readings and intercepted Alexa requests. |
+| v1.0.0 review fixes checked offline | Passed 45 Node.js tests, 68 Playwright tests in Chromium, 21 Python tests, and static validation of all nine read-only GraphQL documents. Added checks cover GraphQL authorization, retry timing and partial failures, spreadsheet formula protection and backup round trips, and temperature units and gaps in Python plots. Alexa requests were simulated. |
 | Live verification pending | Cooling ON stages and transitions, prolonged recording with the current logger, and extended diagnostic fields including heater `timeOfLastChange`. |
