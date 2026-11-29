@@ -105,7 +105,7 @@ Verify the backup before resetting. Stop recording in all tabs and run `await ro
 | The computer slept | Check for a new observation after waking. If needed, stop any remaining session and start again. |
 | Rate limit, including HTTP 429 | Let the retry delay finish. |
 | Authorization failure, including HTTP 401 or 403 | The logger stops. Sign in again and verify that the controls open. A sign-in redirection can also appear as a network or invalid-JSON warning. |
-| **Measurement query rejected** | The logger stops on a GraphQL validation or syntax error. Check for a compatible logger update. |
+| **Measurement query rejected** | The logger stops on a GraphQL validation or syntax error or an HTTP 400 or 422 without an authorization or rate-limit classification. Check for a compatible logger update. |
 | Heater is unknown | Check `raw` in the Console or `heater_raw` in the CSV. Unknown or unverified states have an empty `heater` field. |
 
 See [Update the logger](../README.md#update-the-logger) for reloading a revision. Alexa Web navigation labels can vary.
@@ -118,7 +118,13 @@ Each existing `ReadEnvironment` poll also requests `HvacCoolerStage.coolerStageV
 
 Automatic lookup times out after 30 seconds. If authorization fails, sign in again. Rate limits require a fresh start after the delay, honoring `Retry-After` with a minimum wait of two minutes. Cancellation aborts the lookup and discards late responses. The passive fallback observes matching requests the page already makes through Fetch or XMLHttpRequest. It takes the first endpoint ID from a `KoshuThermostatControlMolecule` operation and removes its observers after discovery, cancellation, or timeout. [Quick Start](../README.md#quick-start)
 
-A browser Web Lock prevents simultaneous measurements or destructive storage operations in tabs of the same profile. Requests do not overlap and time out after 30 seconds. HTTP 429, HTTP 5xx, network failures, timeouts, and temporary GraphQL response errors trigger exponential backoff. This includes GraphQL rate-limit errors carried in HTTP 200 responses. The exponential delay is capped at 15 minutes, and the logger waits longer if the configured interval or the server's `Retry-After` requires it. A saved measurement resets the backoff. Background tabs, sleep, and connection failures can leave gaps. Polling cadence and sensor update frequency are independent. The log cannot capture changes between observations.
+A browser Web Lock prevents simultaneous measurements or destructive storage operations in tabs of the same profile. Requests do not overlap and time out after 30 seconds. HTTP 401 and 403 stop logging for sign-in, and HTTP 404 marks the thermostat unavailable. Polling classifies GraphQL errors in other responses, including HTTP 400 and 422. Authorization takes priority over a permanent query error, then rate limiting and temporary failures. Visible error messages leave out the response body.
+
+HTTP 429, HTTP 5xx without a more specific GraphQL outcome, network failures, timeouts, and temporary GraphQL errors trigger exponential backoff. The exponential delay is capped at 15 minutes. Polling waits longer if the configured interval or the server's `Retry-After` in seconds or HTTP-date form requires it. A saved measurement resets the polling backoff.
+
+A rate limit sets a shared deadline for discovery and measurements in the current logger instance. It uses the page's monotonic clock and survives Stop, Start, changing thermostats or intervals, and closing or reopening the dashboard. The deadline still applies if a mixed authorization or query error stops logging. An active recording can retry when eligible. After stopping, select **Start logging** again once the wait ends. Reloads, browser restarts, and other tabs or browser profiles have separate state.
+
+Background tabs, sleep, and connection failures can leave gaps. Polling cadence and sensor update frequency are independent. The log cannot capture changes between observations.
 
 ### Manual device ID
 

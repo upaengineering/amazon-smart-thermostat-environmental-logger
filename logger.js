@@ -112,26 +112,32 @@
     return Array.from(candidates, ([id, name]) => ({ id, name }));
   }
 
+  function graphqlResult(batch) {
+    const result = Array.isArray(batch) && batch.length === 1 ? batch[0] : null;
+    return result && typeof result === "object" && !Array.isArray(result) ? result : null;
+  }
+
   function graphqlErrorKind(errors, { discovery = false } = {}) {
-    if (!Array.isArray(errors) || !errors.length) return null;
-    const kinds = errors.map(error => {
+    if (!Array.isArray(errors) || !errors.length) return { kind: null, rateLimited: false };
+    let auth = false;
+    let rateLimited = false;
+    let invalid = 0;
+    for (const error of errors) {
       const codes = [error?.extensions?.code, error?.extensions?.http?.status, error?.errorType]
         .filter(code => typeof code === "string" || typeof code === "number")
         .map(code => String(code).trim().toUpperCase());
       const message = typeof error?.message === "string" ? error.message.trimStart() : "";
-      if (codes.some(code => ["401", "403", "UNAUTHENTICATED", "UNAUTHORIZED", "FORBIDDEN", "ACCESS_DENIED"].includes(code))
-          || /^(?:unauthorized|unauthenticated|forbidden|access denied)\b/i.test(message)) return "auth";
-      if (codes.some(code => ["429", "THROTTLED", "RATE_LIMITED", "RATE_LIMIT_EXCEEDED", "TOO_MANY_REQUESTS"].includes(code))
-          || /^(?:rate limit|too many requests|throttl)/i.test(message)) return "rate";
+      auth ||= codes.some(code => ["401", "403", "UNAUTHENTICATED", "UNAUTHORIZED", "FORBIDDEN", "ACCESS_DENIED"].includes(code))
+        || /^(?:unauthorized|unauthenticated|forbidden|access denied)\b/i.test(message);
+      rateLimited ||= codes.some(code => ["429", "THROTTLED", "RATE_LIMITED", "RATE_LIMIT_EXCEEDED", "TOO_MANY_REQUESTS"].includes(code))
+        || /^(?:rate limit|too many requests|throttl)/i.test(message);
       if (codes.some(code => /^(?:GRAPHQL_)?(?:VALIDATION|PARSE)_?(?:FAILED|ERROR)$/.test(code))
-          || /^(?:Cannot query field|Unknown argument|Syntax Error|Validation error of type)\b/i.test(message)) return "invalid";
-      return "temporary";
-    });
-    if (kinds.includes("auth")) return "auth";
-    if (kinds.includes("rate")) return "rate";
-    // Discovery falls back for a rejected query, while polling stops on any permanent query error.
-    const invalid = discovery ? kinds.every(kind => kind === "invalid") : kinds.includes("invalid");
-    return invalid ? "invalid" : "temporary";
+          || /^(?:Cannot query field|Unknown argument|Syntax Error|Validation error of type)\b/i.test(message)) invalid++;
+    }
+    if (auth) return { kind: "auth", rateLimited };
+    if (!discovery && invalid) return { kind: "invalid", rateLimited };
+    if (rateLimited) return { kind: "rate", rateLimited };
+    return { kind: invalid === errors.length ? "invalid" : "temporary", rateLimited };
   }
 
   async function listThermostats(browser, signal) {
@@ -141,9 +147,9 @@
     if (response.status === 429) return { kind: "rate", retryAfter };
     if ([404, 405, 501].includes(response.status)) return { kind: "fallback" };
     const payload = await response.json().catch(() => null);
-    const result = Array.isArray(payload) && payload.length === 1 ? payload[0] : null;
-    const kind = graphqlErrorKind(result?.errors, { discovery: true });
-    if (kind === "auth") return { kind };
+    const result = graphqlResult(payload);
+    const { kind, rateLimited } = graphqlErrorKind(result?.errors, { discovery: true });
+    if (kind === "auth") return { kind, rateLimited, retryAfter };
     if (kind === "rate") return { kind, retryAfter };
     if ([400, 422].includes(response.status) || kind === "invalid") return { kind: "fallback" };
     if (!response.ok || !result?.data || (result.errors != null && (!Array.isArray(result.errors) || kind))) {
@@ -189,20 +195,15 @@
 
   class ThermostatNotFoundError extends Error {}
   class UnsupportedThermostatError extends Error {}
-  class GraphqlResponseError extends Error {
-    constructor(message, kind = "temporary") {
-      super(message);
-      this.kind = kind;
-    }
-  }
+  class GraphqlResponseError extends Error {}
 
   function parseResponse(batch, timestamp, { requireMeasurementProperties = false } = {}) {
-    const payload = Array.isArray(batch) && batch.length === 1 ? batch[0] : null;
-    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    const payload = graphqlResult(batch);
+    if (!payload) {
       throw new GraphqlResponseError("Invalid GraphQL response");
     }
     if (payload.errors != null && (!Array.isArray(payload.errors) || payload.errors.length)) {
-      throw new GraphqlResponseError("GraphQL returned errors", graphqlErrorKind(payload.errors) ?? "temporary");
+      throw new GraphqlResponseError("GraphQL returned errors");
     }
     if (!payload.data || typeof payload.data !== "object" || Array.isArray(payload.data)) {
       throw new GraphqlResponseError("GraphQL response is missing data");
@@ -2772,7 +2773,7 @@
     let feedback = null;
     let otherTabBusy = null;
     let savedEndpointId = null;
-    let discoveryRetryAt = 0;
+    let rateLimitUntil = 0;
     let dashboardIntervalMs = defaultIntervalMs;
     let dashboard = null;
     let launcher = null;
@@ -2848,10 +2849,13 @@
       return selection;
     }
 
-    function discoveryRateLimited() {
+    function rateLimitPreventsStart() {
+      const seconds = Math.ceil((rateLimitUntil - browser.performance.now()) / 1_000);
+      if (seconds <= 0) return false;
       failure = "rate";
-      const seconds = Math.ceil((discoveryRetryAt - browser.performance.now()) / 1_000);
-      lastError = "Alexa rate limited thermostat discovery. Wait " + Math.max(1, seconds) + " s before trying again.";
+      lastError = "Alexa rate limited. Wait " + seconds + " s before starting again.";
+      refreshPresentation();
+      return true;
     }
 
     async function discoverEndpoint(run) {
@@ -2863,9 +2867,12 @@
       if (result.kind === "candidates") {
         return result.candidates.length === 1 ? result.candidates[0].id : selectEndpoint(run, result.candidates);
       }
+      if (result.kind === "rate" || result.rateLimited) {
+        const delay = Math.max(defaultIntervalMs * 2, retryAfterMs(result.retryAfter));
+        rateLimitUntil = Math.max(rateLimitUntil, browser.performance.now() + delay);
+      }
       if (result.kind === "rate") {
-        discoveryRetryAt = browser.performance.now() + Math.max(defaultIntervalMs * 2, retryAfterMs(result.retryAfter));
-        discoveryRateLimited();
+        rateLimitPreventsStart();
       } else {
         failure = result.kind === "auth" ? "auth" : "start";
         const messages = {
@@ -3116,7 +3123,7 @@
     }
 
     function startFromDashboard(intervalMs, changeThermostat = false) {
-      if (otherTabBusy !== false || current) return;
+      if (otherTabBusy !== false || current || rateLimitPreventsStart()) return;
       if (changeThermostat) savedEndpointId = null;
       const usePassiveDiscovery = changeThermostat && failure === "unsupported";
       start({ intervalMs }, usePassiveDiscovery).catch(error => {
@@ -3192,10 +3199,11 @@
       stopOnError(run, "Alexa could not find the thermostat. Use Change thermostat to select it again.");
     }
 
-    function backoff(run, reason, retryAfter) {
+    function backoff(run, reason, retryAfter, { rateLimited = false } = {}) {
       run.backoffMs = Math.min(maxBackoffMs, (run.backoffMs || defaultIntervalMs) * 2);
       const delay = Math.max(run.intervalMs, run.backoffMs, retryAfterMs(retryAfter));
       run.retryAt = browser.performance.now() + delay;
+      if (rateLimited) rateLimitUntil = Math.max(rateLimitUntil, run.retryAt);
       return new Error(reason + ". Backoff: retrying in " + Math.ceil(delay / 1_000) + " s");
     }
 
@@ -3225,20 +3233,45 @@
           thermostatUnavailable(run);
           return;
         }
-        if (response.status === 429 || (response.status >= 500 && response.status < 600)) {
-          const reason = response.status === 429 ? " (rate limit)" : "";
-          throw backoff(run, "Alexa HTTP " + response.status + reason, retryAfter);
-        }
-        if (!response.ok) throw new Error("Alexa HTTP error " + response.status);
+        // An HTTP 429 sets a deadline even if reading the body is interrupted.
+        let rateError = response.status === 429
+          ? backoff(run, "Alexa HTTP 429 (rate limit)", retryAfter, { rateLimited: true }) : null;
         const timestamp = new Date().toISOString();
-        const payload = await response.json().catch(error => {
-          if (run.stopped) return;
-          if (expired) throw backoff(run, "Request timed out");
-          if (error instanceof TypeError) throw backoff(run, "Network request failed while reading response");
-          throw new Error("Alexa returned invalid JSON");
-        });
+        let payload;
+        let bodyError;
+        try {
+          payload = await response.json();
+        } catch (error) {
+          bodyError = error;
+        }
         if (run.stopped) return;
-        if (expired) throw backoff(run, "Request timed out");
+        if (expired) throw rateError ?? backoff(run, "Request timed out", retryAfter);
+        // Error responses may contain a single result even though the request was batched.
+        const { kind, rateLimited } = graphqlErrorKind((graphqlResult(payload) ?? payload)?.errors);
+        if (rateLimited && !rateError) {
+          rateError = backoff(run, "Alexa GraphQL rate limit", retryAfter, { rateLimited: true });
+        }
+        if (kind === "auth") {
+          failure = "auth";
+          stopOnError(run, "Alexa authorization failed (GraphQL). Check that you are signed in");
+          return;
+        }
+        if (kind === "invalid" || (!rateError && [400, 422].includes(response.status))) {
+          failure = "query";
+          const status = response.ok ? "" : " (HTTP " + response.status + ")";
+          stopOnError(run, "Alexa rejected the measurement query" + status + ". Check for a logger update");
+          return;
+        }
+        if (rateError) throw rateError;
+        if (!response.ok) {
+          const reason = "Alexa HTTP " + response.status;
+          if ((response.status >= 500 && response.status < 600) || kind === "temporary") {
+            throw backoff(run, reason, retryAfter);
+          }
+          throw new Error("Alexa HTTP error " + response.status);
+        }
+        if (bodyError instanceof TypeError) throw backoff(run, "Network request failed while reading response");
+        if (bodyError) throw new Error("Alexa returned invalid JSON");
         const firstSample = run.samples === 0;
         const row = parseResponse(payload, timestamp, { requireMeasurementProperties: firstSample });
         let entry;
@@ -3279,18 +3312,7 @@
             return;
           }
           if (error instanceof GraphqlResponseError) {
-            if (error.kind === "auth") {
-              failure = "auth";
-              stopOnError(run, "Alexa authorization failed (GraphQL). Check that you are signed in");
-              return;
-            }
-            if (error.kind === "invalid") {
-              failure = "query";
-              stopOnError(run, "Alexa rejected the measurement query. Check for a logger update");
-              return;
-            }
-            const reason = error.kind === "rate" ? "Alexa GraphQL rate limit" : error.message;
-            error = backoff(run, reason, retryAfter);
+            error = backoff(run, error.message, retryAfter);
           }
           lastError = error.message;
           refreshPresentation();
@@ -3305,9 +3327,10 @@
     function schedule(run) {
       if (run.stopped) return;
       const started = browser.performance.now();
-      if (run.retryAt > started) {
+      const retryAt = Math.max(run.retryAt, rateLimitUntil);
+      if (retryAt > started) {
         // Long Retry-After values may exceed the browser's timer range.
-        run.timer = browser.setTimeout(() => schedule(run), Math.min(maxTimerMs, run.retryAt - started));
+        run.timer = browser.setTimeout(() => schedule(run), Math.min(maxTimerMs, retryAt - started));
         return;
       }
       refreshPresentation();
@@ -3334,11 +3357,7 @@
       if (options.endpointId !== undefined && (!suppliedId || suppliedId === "YOUR_DEVICE_ENDPOINT_ID")) {
         throw new Error("Provide your thermostat endpointId");
       }
-      if (discoveryRetryAt > browser.performance.now()) {
-        discoveryRateLimited();
-        refreshPresentation();
-        return false;
-      }
+      if (rateLimitPreventsStart()) return false;
       const recording = { session: crypto.randomUUID(), intervalMs };
       const run = { recording, intervalMs, stopped: false, backoffMs: 0, retryAt: 0, samples: 0, verbose: options.verbose !== false };
       current = run;

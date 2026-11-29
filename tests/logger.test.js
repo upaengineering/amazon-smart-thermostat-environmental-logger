@@ -10,8 +10,9 @@ const payload = require("./alexa-response.json");
 const options = { endpointId: "synthetic-device" };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const ok = () => ({ ok: true, status: 200, json: async () => payload });
-const graphqlFailure = (errors, retryAfter) => ({
-  ...ok(),
+const graphqlFailure = (errors, retryAfter, status = 200) => ({
+  ok: status === 200,
+  status,
   headers: new Headers(retryAfter ? { "Retry-After": retryAfter } : {}),
   json: async () => [{ ...payload[0], errors }],
 });
@@ -499,6 +500,230 @@ test("backs off on temporary or incomplete GraphQL responses without saving part
   assert.equal((await logger.data()).length, 1);
   logger.stop();
   await flush();
+});
+
+test("classifies HTTP 400 and 422 GraphQL bodies without saving their partial data", async () => {
+  for (const [status, rejected] of [[400, "GRAPHQL_VALIDATION_FAILED"], [422, "GRAPHQL_PARSE_FAILED"]]) {
+    for (const [code, expectedError] of [
+      ["UNAUTHENTICATED", /authorization failed/],
+      [rejected, /rejected the measurement query/],
+      ["THROTTLED", /GraphQL rate limit.*600 s/],
+    ]) {
+      let now = 0;
+      let reads = 0;
+      const calls = [];
+      const error = graphqlFailure([{ extensions: { code }, message: "synthetic private response" }], "600", status);
+      const { browser, timers, messages } = fixture(async () => {
+        calls.push(now);
+        if (calls.length > 1) return ok();
+        return { ...error, json: async () => {
+          reads++;
+          const batch = await error.json();
+          return status === 422 ? batch[0] : batch;
+        } };
+      });
+      browser.performance.now = () => now;
+      const logger = createTestLogger(browser);
+      assert.equal(await logger.start(options), true);
+      await flush();
+      assert.match(logger.status().lastError, expectedError);
+      assert.doesNotMatch(messages.join("\n"), /synthetic private response/);
+      assert.equal(reads, 1);
+      assert.equal(await logger.count(), 0);
+      assert.deepEqual(calls, [0]);
+      if (code === "THROTTLED") {
+        assert.deepEqual([...timers.values()].map(timer => timer.delay), [600_000]);
+        now = 600_000;
+        fire(timers, 600_000);
+        await flush();
+        assert.deepEqual(calls, [0, 600_000]);
+        assert.equal(await logger.count(), 1);
+        assert.equal(logger.status().lastError, null);
+        logger.stop();
+        await flush();
+      }
+      assert.equal(logger.status().phase, "idle");
+      assert.equal(timers.size, 0);
+    }
+  }
+});
+
+test("stops on mixed GraphQL failures while keeping the rate deadline for manual starts", async () => {
+  const validation = { extensions: { code: "GRAPHQL_VALIDATION_FAILED", http: { status: 429 } } };
+  const auth = { errorType: "FORBIDDEN" };
+  for (const [status, errors, expectedError] of [
+    [200, [validation], /rejected the measurement query/],
+    [400, [validation, auth], /authorization failed/],
+    [422, [auth, validation], /authorization failed/],
+    [429, [validation], /rejected the measurement query/],
+  ]) {
+    let now = 0;
+    const calls = [];
+    const { browser, timers } = fixture(async () => {
+      calls.push(now);
+      return calls.length === 1 ? graphqlFailure(errors, "600", status) : ok();
+    });
+    browser.performance.now = () => now;
+    const logger = createTestLogger(browser);
+    await logger.start(options);
+    await flush();
+    assert.equal(logger.status().phase, "idle");
+    assert.match(logger.status().lastError, expectedError);
+    assert.equal(await logger.count(), 0);
+    assert.equal(timers.size, 0);
+    now = 180_000;
+    assert.equal(await logger.start({ ...options, intervalMs: 1000 }), false);
+    assert.match(logger.status().lastError, /Wait 420 s/);
+    now = 599_999;
+    assert.equal(await logger.start(), false);
+    assert.match(logger.status().lastError, /Wait 1 s/);
+    now = 600_000;
+    assert.deepEqual(calls, [0]);
+    assert.equal(timers.size, 0);
+    assert.equal(await logger.start(options), true);
+    await flush();
+    assert.deepEqual(calls, [0, 600_000]);
+    assert.equal(await logger.count(), 1);
+    logger.stop();
+    await flush();
+    assert.equal(timers.size, 0);
+  }
+});
+
+test("stops on HTTP 400 and 422 with non-GraphQL bodies and never saves data from an HTTP failure", async () => {
+  for (const [status, response] of [
+    [400, new Response("<html>Synthetic private response</html>", { status: 400 })],
+    [422, new Response("{", { status: 422 })],
+    [400, new Response(null, { status: 400 })],
+    [422, Response.json(payload, { status: 422 })],
+  ]) {
+    const { browser, timers, messages } = fixture(async () => response);
+    const logger = createTestLogger(browser);
+    await logger.start(options);
+    await flush();
+    assert.equal(response.bodyUsed, response.body !== null);
+    assert.match(logger.status().lastError, new RegExp("rejected the measurement query.*HTTP " + status));
+    assert.equal(logger.status().phase, "idle");
+    assert.equal(await logger.count(), 0);
+    assert.equal(timers.size, 0);
+    assert.doesNotMatch(messages.join("\n"), /Synthetic private response/);
+  }
+});
+
+test("keeps discovery throttling across explicit measurement starts and converts HTTP-date once", async t => {
+  const base = Date.parse(timestamp);
+  let wallTime = base;
+  let now = 0;
+  const calls = [];
+  t.mock.method(Date, "now", () => wallTime);
+  const { browser, timers } = fixture(async (_url, request) => {
+    const operation = JSON.parse(request.body)[0].operationName;
+    calls.push([operation, now]);
+    return operation === "DiscoverThermostats"
+      ? graphqlFailure([{ errorType: "THROTTLED" }], new Date(base + 600_000).toUTCString(), 422)
+      : ok();
+  });
+  browser.performance.now = () => now;
+  const logger = createTestLogger(browser);
+  assert.equal(await logger.start(), false);
+  assert.match(logger.status().lastError, /Wait 600 s/);
+  assert.equal(timers.size, 0);
+  wallTime += 86_400_000;
+  now = 599_999;
+  assert.equal(await logger.start(options), false);
+  assert.equal(await logger.count(), 0);
+  assert.deepEqual(calls, [["DiscoverThermostats", 0]]);
+  now = 600_000;
+  assert.equal(await logger.start(options), true);
+  await flush();
+  assert.deepEqual(calls, [["DiscoverThermostats", 0], ["ReadEnvironment", 600_000]]);
+  assert.equal(logger.status().phase, "running");
+  assert.equal(await logger.count(), 1);
+  logger.stop();
+  await flush();
+});
+
+test("retains rate deadlines after Stop and permits immediate restarts after ordinary failures", async () => {
+  for (const [reply, deadline, initialRows] of [
+    [graphqlFailure([{ errorType: "THROTTLED" }]), 120_000, 0],
+    [graphqlFailure([{ errorType: "THROTTLED" }], "3000000"), 3_000_000_000, 0],
+    [graphqlFailure([{ extensions: { code: "INTERNAL_SERVER_ERROR" } }], undefined, 409), 0, 0],
+    [{ status: 503, ok: false }, 0, 0],
+    [ok(), 0, 1],
+  ]) {
+    let now = 0;
+    const calls = [];
+    const { browser, timers } = fixture(async () => {
+      calls.push(now);
+      return calls.length === 1 ? reply : ok();
+    });
+    browser.performance.now = () => now;
+    const logger = createTestLogger(browser);
+    await logger.start(options);
+    await flush();
+    assert.equal(await logger.count(), initialRows);
+    assert.deepEqual([...timers.values()].map(timer => timer.delay),
+      [deadline ? Math.min(2_147_483_647, deadline) : initialRows ? 60_000 : 120_000]);
+    assert.equal(logger.stop(), true);
+    await flush();
+    assert.equal(timers.size, 0);
+    if (deadline) {
+      now = deadline - 1;
+      assert.equal(await logger.start(options), false);
+      assert.match(logger.status().lastError, /Wait 1 s/);
+      assert.deepEqual(calls, [0]);
+    }
+    now = deadline;
+    assert.equal(await logger.start(options), true);
+    await flush();
+    assert.deepEqual(calls, [0, deadline]);
+    assert.equal(await logger.count(), initialRows + 1);
+    assert.equal(logger.status().lastError, null);
+    logger.stop();
+    await flush();
+  }
+});
+
+test("times out or cancels HTTP error body reads without losing an HTTP 429 deadline", async () => {
+  for (const [status, action] of [[400, "timeout"], [422, "stop"], [429, "stop"]]) {
+    let now = 0;
+    let reads = 0;
+    const calls = [];
+    const { browser, timers, messages } = fixture(async (_url, { signal }) => {
+      calls.push(now);
+      return {
+        status, ok: false, headers: new Headers({ "Retry-After": "600" }),
+        json: () => {
+          reads++;
+          return new Promise((_, reject) => signal.addEventListener("abort", () =>
+            reject(new TypeError("synthetic interrupted body")), { once: true }));
+        },
+      };
+    });
+    browser.performance.now = () => now;
+    const logger = createTestLogger(browser);
+    await logger.start(options);
+    await flush();
+    assert.equal(reads, 1);
+    if (action === "timeout") {
+      now = 30_000;
+      fire(timers, 30_000);
+      await flush();
+      assert.match(logger.status().lastError, /Request timed out/);
+    }
+    assert.equal(logger.stop(), true);
+    await flush();
+    assert.equal(logger.status().phase, "idle");
+    assert.equal(timers.size, 0);
+    assert.equal(await logger.count(), 0);
+    assert.deepEqual(calls, [0]);
+    assert.doesNotMatch(messages.join("\n"), /synthetic interrupted body/);
+    if (status === 429) {
+      assert.equal(await logger.start(options), false);
+      assert.match(logger.status().lastError, /Wait 600 s/);
+      assert.deepEqual(calls, [0]);
+    }
+  }
 });
 
 test("requires an endpoint ID and preserves unreadable or full storage", async () => {

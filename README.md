@@ -119,7 +119,7 @@ Open **Data Management** to view your saved count and estimated data size. You c
 | **In use in another tab** | Stop recording there, or wait for its storage operation to finish. |
 | **Sign-in required** | Sign in again and confirm you can open the thermostat controls. If Alexa Web reloaded, paste the logger again before you start. |
 | **Measurement query rejected** | Check for a compatible logger update. |
-| **Alexa rate limited** | Wait for the time shown, then select **Start logging** again. Discovery does not retry on its own. |
+| **Alexa rate limited** | Wait for the time shown, then select **Start logging** again. The wait applies to discovery and measurement requests on the current page, even after stopping. |
 | **Waiting to retry** or **Acquisition failed · Retrying** | Let the logger retry. **Recording** returns after a successful save. |
 | **Cannot read measurements** | The dashboard could not load history. Recording can continue if saves still work. Reopen the dashboard to retry, and check **Data Management** for storage status. |
 | **Cannot save measurements to IndexedDB** | The logger stops when a write fails. Check storage permissions and available space, back up readable data, then restart after fixing the problem. |

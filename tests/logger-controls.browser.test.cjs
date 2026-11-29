@@ -239,7 +239,9 @@ test("shows finding, cancellation, authorization and rate-limit outcomes separat
     await waitForText(page, "phase", /^Alexa rate limited$/);
     await waitForText(page, "loggerFeedback", /240 s/);
     await view.start.click();
+    assert.equal(await startConsole(page), false);
     assert.equal(discoveries.length, 3);
+    assert.equal(requests.polls, 0);
     await page.clock.fastForward(241_000);
     assert.equal(discoveries.length, 3);
     assert.deepEqual(requests, { controls: 0, polls: 0 });
@@ -317,10 +319,13 @@ test("stops on GraphQL authorization or query rejection without saving error res
   const authorization = { extensions: { code: "UNAUTHENTICATED" }, message: "Synthetic private error" };
   const throttled = { errorType: "THROTTLED" };
   const validation = { extensions: { code: "GRAPHQL_VALIDATION_FAILED" } };
-  for (const [name, priorRows, errors, phase] of [
+  for (const [name, priorRows, errors, phase, status = 200] of [
     ["authorization at startup", 0, [authorization], /^Sign-in required$/],
     ["authorization takes priority during logging", 1, [throttled, authorization], /^Sign-in required$/],
     ["validation failure during logging", 1, [validation], /^Measurement query rejected$/],
+    ["HTTP 400 authorization during logging", 1, [authorization], /^Sign-in required$/, 400],
+    ["HTTP 422 validation and throttling during logging", 1, [throttled, validation], /^Measurement query rejected$/, 422],
+    ["HTTP 400 without GraphQL errors during logging", 1, undefined, /^Measurement query rejected$/, 400],
   ]) {
     await t.test(name, () => withControls(async (open, requests) => {
       const page = await open();
@@ -335,7 +340,7 @@ test("stops on GraphQL authorization or query rejection without saving error res
       assert.equal(requests.polls, priorRows + 1);
       assert.equal(await page.evaluate(() => roomLogger.count()), priorRows);
     }, [...Array(priorRows).fill(200), {
-      json: [{ ...sample[0], errors }], headers: { "Retry-After": "600" },
+      status, json: [{ ...sample[0], errors }], headers: { "Retry-After": "600" },
     }]));
   }
 });
@@ -359,12 +364,58 @@ test("respects Retry-After on HTTP 200 GraphQL throttling before saving the next
   }, 200]);
 });
 
+test("retains the measurement deadline through Stop, dashboard reopen, interval changes and device selection", async () => {
+  await withControls(async (open, requests, devices, discoveries) => {
+    const page = await open();
+    const view = controls(page);
+    assert.equal(await startConsole(page), true);
+    await waitForText(page, "total", /^1$/);
+    await page.clock.fastForward(61_000);
+    await waitForText(page, "phase", /^Waiting to retry$/);
+    await waitForText(page, "loggerFeedback", /600 s/);
+    await view.stop.click();
+    await page.waitForFunction(() => roomLogger.status().phase === "idle");
+
+    await view.start.click();
+    await waitForText(page, "phase", /^Alexa rate limited$/);
+    await waitForText(page, "loggerFeedback", /Wait \d+ s before starting again/);
+    await view.interval.selectOption("300000");
+    await page.evaluate(() => roomLogger.hide());
+    assert.match(await view.launcher.textContent(), /Alexa rate limited/);
+    await view.launcher.click();
+    await view.host.getByRole("button", { name: "Change thermostat" }).click();
+    assert.equal(await startConsole(page), false);
+    assert.deepEqual(requests, { controls: 0, polls: 2 });
+    assert.equal(discoveries.length, 0);
+
+    await page.clock.fastForward(550_000);
+    await view.start.click();
+    await view.start.click();
+    await waitForText(page, "phase", /^Alexa rate limited$/);
+    assert.deepEqual(requests, { controls: 0, polls: 2 });
+    assert.equal(await page.evaluate(() => roomLogger.count()), 1);
+
+    await page.clock.fastForward(51_000);
+    assert.deepEqual(requests, { controls: 0, polls: 2 });
+    await view.host.getByRole("button", { name: "Change thermostat" }).click();
+    await waitForText(page, "total", /^2$/);
+    await waitForText(page, "phase", /^Recording$/);
+    assert.equal(discoveries.length, 1);
+    assert.deepEqual(devices, [endpointId, endpointId, secondEndpointId]);
+    assert.deepEqual(requests, { controls: 0, polls: 3 });
+  }, [200, {
+    status: 400, json: [{ ...sample[0], errors: [{ errorType: "THROTTLED" }] }],
+    headers: { "Retry-After": "600" },
+  }], [completeList([secondEndpointId, "Second synthetic thermostat"])]);
+});
+
 test("shows acquisition failures in every view until a retry saves a measurement", async t => {
   const status = /^Acquisition failed · Retrying$/;
   for (const [name, reply, message, backoff] of [
     ["GraphQL errors", { json: [{ errors: [{ message: "Synthetic failure" }] }] }, /GraphQL returned errors/, true],
     ["invalid JSON", { contentType: "application/json", body: "{" }, /Alexa returned invalid JSON/],
-    ["HTTP 400", 400, /Alexa HTTP error 400/],
+    // HTTP 400 is now terminal and covered by the query rejection test above.
+    ["HTTP 409", 409, /Alexa HTTP error 409/],
   ]) {
     await t.test(name, async () => {
       const waiting = backoff ? /^Waiting to retry$/ : status;
