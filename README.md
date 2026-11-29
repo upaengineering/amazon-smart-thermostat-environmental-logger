@@ -119,7 +119,7 @@ Open **Data Management** to view your saved count and estimated data size. You c
 
 CSV exports, JSON backups, screenshots, and diagnostic output can reveal household readings and activity. Review what you share and use synthetic examples when possible. Measurements stay in the Alexa Web site storage of the current browser profile, where code running on that site can access them. [Privacy and recovery details](docs/logger-reference.md#privacy-and-storage)
 
-For questions and bug reports, use the project's issue tracker. [GitHub Issues](https://github.com/upaengineering/amazon-smart-thermostat-environmental-logger/issues)
+Use [GitHub Issues](https://github.com/upaengineering/amazon-smart-thermostat-environmental-logger/issues) for questions and bug reports.
 
 For a bug report, include the logger version, browser and OS, steps to reproduce, and a short sanitized error message. Leave out account details, credentials, cookies, tokens, device names and IDs, raw network captures, and household measurements.
 
