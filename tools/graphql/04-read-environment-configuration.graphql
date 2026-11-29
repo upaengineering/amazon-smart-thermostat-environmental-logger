@@ -1,0 +1,71 @@
+query ReadEnvironmentConfiguration($endpointId: String!) {
+  endpoint(id: $endpointId) {
+    features {
+      name
+      configuration {
+        __typename
+        ... on HvacConfiguration {
+          numberOfPrimaryHeaterStage
+          numberOfFanStage
+          numberOfCoolerStage
+        }
+        ... on ThermostatConfiguration {
+          supportedModes
+        }
+      }
+      properties {
+        __typename
+        name
+        accuracy
+        type
+        error { type }
+        ... on TemperatureSensor {
+          timeOfSample
+          timeOfLastChange
+          temperature: value { value scale }
+        }
+        ... on RelativeHumidity {
+          timeOfSample
+          timeOfLastChange
+          relativeHumidityValue { value }
+        }
+        ... on Setpoint {
+          timeOfSample
+          timeOfLastChange
+          deviceNativeScaleValue
+          setpoint: value { value scale }
+        }
+        ... on ThermostatMode {
+          timeOfSample
+          timeOfLastChange
+          thermostatModeValue
+        }
+        ... on HvacAuxiliaryHeaterStage {
+          timeOfSample
+          timeOfLastChange
+          auxiliaryHeaterStageValue { value }
+        }
+        ... on HvacCoolerStage {
+          timeOfSample
+          timeOfLastChange
+          coolerStageValue { value }
+        }
+        ... on HvacFanStage {
+          timeOfSample
+          timeOfLastChange
+          fanStageValue { value }
+        }
+        ... on AdaptiveRecoveryStatus {
+          timeOfSample
+          timeOfLastChange
+          adaptiveRecoveryStatusValue { value }
+        }
+        ... on HvacPrimaryHeaterStage {
+          timeOfSample
+          timeOfLastChange
+          primaryHeaterStageValue { value }
+        }
+      }
+    }
+  }
+}

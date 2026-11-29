@@ -1,0 +1,78 @@
+# Local environments, dependencies, and generated files
+.venv/
+venv/
+node_modules/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage*
+htmlcov/
+playwright-report/
+test-results/
+.DS_Store
+Thumbs.db
+/thermostat_plot.png
+/plot.png
+/downsampled/
+live-schema.graphql
+
+# Keep household readings, backups, and diagnostic output out of Git
+private/
+exports/
+backups/
+diagnostics/
+*.csv
+*.json
+*.jsonl
+*.ndjson
+*.log
+*.har
+*.har.gz
+*.trace
+*.netlog
+diagnostic-*.txt
+console-*.txt
+*.zip
+
+# Only the reviewed synthetic fixtures and static schema validation report
+!/examples/sample_data.csv
+!/examples/sample_data_v0.9.1.csv
+!/examples/sample_data_v0.9.3.csv
+!/tests/alexa-response.json
+!/tools/graphql/validation-results.json
+
+# Credentials, browser profiles, and local tooling
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+credentials/
+credentials.*
+secrets/
+secrets.*
+cookies*.txt
+.auth/
+.aws/
+.codex/
+.agents/
+browser-profile*/
+chrome-profile*/
+chromium-profile*/
+user-data-dir/
+User Data/
+profiles/
+Default/
+Profile [0-9]*/
+Cookies
+Cookies-journal
+Local State
+Login Data*
+Web Data*
+IndexedDB/
+Local Storage/
+Session Storage/
+*.sqlite*
+*.db

@@ -1,0 +1,64 @@
+{
+  "mode": "offline_static_validation_only",
+  "schema_commit": "422ceff00aae1a219bd4c8e172e4d86436184a11",
+  "schema_sha256": "d9675a599d32504fe062ae42d30bf351fcdbc38ba6569d4b5e97faae30df36d0",
+  "expected_schema_sha256": "d9675a599d32504fe062ae42d30bf351fcdbc38ba6569d4b5e97faae30df36d0",
+  "schema_hash_matches_expected": true,
+  "graphql_core_version": "3.2.6",
+  "status": "passed",
+  "schema_errors": [],
+  "missing_files": [],
+  "unexpected_files": [],
+  "queries": [
+    {
+      "file": "00-read-environment-baseline.graphql",
+      "query_only": true,
+      "errors": []
+    },
+    {
+      "file": "01-read-environment-metadata.graphql",
+      "query_only": true,
+      "errors": []
+    },
+    {
+      "file": "02-read-environment-setpoints.graphql",
+      "query_only": true,
+      "errors": []
+    },
+    {
+      "file": "03-read-environment-hvac.graphql",
+      "query_only": true,
+      "errors": []
+    },
+    {
+      "file": "04-read-environment-configuration.graphql",
+      "query_only": true,
+      "errors": []
+    },
+    {
+      "file": "10-list-thermostat-candidates.graphql",
+      "query_only": true,
+      "errors": []
+    },
+    {
+      "file": "11-endpoints-signature-only.graphql",
+      "query_only": true,
+      "errors": []
+    },
+    {
+      "file": "12-discover-thermostats.graphql",
+      "query_only": true,
+      "errors": []
+    },
+    {
+      "file": "13-read-environment-hvac.graphql",
+      "query_only": true,
+      "errors": []
+    }
+  ],
+  "limitations": [
+    "No Alexa account, HTTP request to Alexa, or device access was used.",
+    "Validation does not verify the live schema, authorization, filtering, pagination, freshness, or values.",
+    "The SDL does not establish custom scalar serialization or server resolver behavior."
+  ]
+}

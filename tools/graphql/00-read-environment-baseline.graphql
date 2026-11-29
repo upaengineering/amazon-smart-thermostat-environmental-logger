@@ -1,0 +1,22 @@
+query ReadEnvironment($endpointId: String!) {
+  endpoint(id: $endpointId) {
+    features {
+      name
+      properties {
+        __typename
+        name
+        ... on TemperatureSensor {
+          timeOfSample
+          temperature: value { value scale }
+        }
+        ... on RelativeHumidity {
+          timeOfSample
+          relativeHumidityValue { value }
+        }
+        ... on HvacPrimaryHeaterStage {
+          primaryHeaterStageValue { value }
+        }
+      }
+    }
+  }
+}

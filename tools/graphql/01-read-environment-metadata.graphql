@@ -1,0 +1,29 @@
+query ReadEnvironmentMetadata($endpointId: String!) {
+  endpoint(id: $endpointId) {
+    features {
+      name
+      properties {
+        __typename
+        name
+        accuracy
+        type
+        error { type }
+        ... on TemperatureSensor {
+          timeOfSample
+          timeOfLastChange
+          temperature: value { value scale }
+        }
+        ... on RelativeHumidity {
+          timeOfSample
+          timeOfLastChange
+          relativeHumidityValue { value }
+        }
+        ... on HvacPrimaryHeaterStage {
+          timeOfSample
+          timeOfLastChange
+          primaryHeaterStageValue { value }
+        }
+      }
+    }
+  }
+}

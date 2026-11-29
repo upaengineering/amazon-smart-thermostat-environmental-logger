@@ -1,0 +1,17 @@
+# Candidate built from a public schema. Never run by the offline validator.
+# Only the first page is requested. No device identifiers or names are selected.
+# THERMOSTAT category filtering and pagination behavior remain device/account dependent.
+query ListThermostatCandidates {
+  listEndpoints(listEndpointsInput: {
+    displayCategory: "THERMOSTAT"
+    includeHouseholdDevices: false
+    paginationParams: {
+      disablePagination: false
+      pageSize: 25
+    }
+  }) {
+    endpoints { __typename }
+    paginationInfo { nextToken }
+    completeResult
+  }
+}

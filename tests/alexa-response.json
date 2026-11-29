@@ -1,0 +1,38 @@
+[
+  {
+    "data": {
+      "endpoint": {
+        "features": [
+          {
+            "name": "SyntheticEnvironment",
+            "properties": [
+              {"__typename": "UnrelatedProperty", "name": "unrelated"},
+              {
+                "__typename": "TemperatureSensor",
+                "name": "temperature",
+                "timeOfSample": "2025-01-01T11:59:00.123456Z",
+                "temperature": {"value": 68, "scale": "FAHRENHEIT"}
+              },
+              {
+                "__typename": "RelativeHumidity",
+                "name": "humidity",
+                "timeOfSample": "2025-01-01T11:59:00.123456Z",
+                "relativeHumidityValue": {"value": 40}
+              }
+            ]
+          },
+          {
+            "name": "SyntheticHeating",
+            "properties": [
+              {
+                "__typename": "HvacPrimaryHeaterStage",
+                "name": "heater",
+                "primaryHeaterStageValue": {"value": "OFF"}
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+]

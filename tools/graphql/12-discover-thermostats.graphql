@@ -1,0 +1,23 @@
+query DiscoverThermostats {
+  listEndpoints(listEndpointsInput: {
+    displayCategory: "THERMOSTAT"
+    includeHouseholdDevices: false
+    paginationParams: {
+      disablePagination: true
+    }
+  }) {
+    endpoints {
+      id
+      endpointId
+      friendlyName
+      enablement
+      displayCategories {
+        primary { value }
+        all { value }
+      }
+      features { name }
+    }
+    paginationInfo { nextToken }
+    completeResult
+  }
+}

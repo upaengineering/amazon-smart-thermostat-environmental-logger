@@ -1,0 +1,12 @@
+# Signature demonstration only: no discovery/filter behavior was live tested.
+# Pass an already scoped and reviewed input; do not broaden collection automatically.
+query ListEndpointCandidates($input: EndpointsQueryParams) {
+  endpoints(endpointsQueryParams: $input) {
+    items {
+      id
+      friendlyName
+      features { name }
+    }
+    paginationInfo { nextToken }
+  }
+}

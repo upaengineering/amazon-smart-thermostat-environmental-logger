@@ -1,0 +1,728 @@
+"use strict";
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { createLogger, parseResponse, toCsv } = require("../logger.js");
+
+const timestamp = "2025-01-01T12:00:00.000Z";
+const sensorTime = "2025-01-01T11:59:00.123456Z";
+const key = "measurements";
+const payload = require("./alexa-response.json");
+const options = { endpointId: "synthetic-device" };
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const ok = () => ({ ok: true, status: 200, json: async () => payload });
+
+function fixture(fetch = async () => ok()) {
+  const saved = new Map();
+  const timers = new Map();
+  let id = 0;
+  let busy = false;
+  const messages = [];
+  const browser = {
+    console: { info: message => messages.push(message), warn: message => messages.push(message) },
+    location: { origin: "https://alexa.amazon.com" },
+    navigator: { locks: { request: async (_name, _options, callback) => {
+      if (busy) return callback(null);
+      busy = true;
+      try {
+        return await callback({});
+      } finally {
+        busy = false;
+      }
+    } } },
+    performance: { now: () => 0 },
+    setTimeout: (callback, delay) => { timers.set(++id, { callback, delay }); return id; },
+    clearTimeout: timer => timers.delete(timer),
+    fetch,
+  };
+  const read = () => JSON.parse(saved.get(key) ?? "[]");
+  browser.testStorage = {
+    count: async () => read().length,
+    data: async () => read(),
+    append: async row => {
+      const rows = read();
+      rows.push(row);
+      saved.set(key, JSON.stringify(rows));
+      return { row, time: Date.parse(row.timestamp), id: rows.length };
+    },
+  };
+  return { browser, saved, timers, messages };
+}
+
+const createTestLogger = browser => createLogger(browser, browser.testStorage);
+
+function fire(timers, delay) {
+  const [id, timer] = [...timers].find(([, item]) => item.delay === delay);
+  timers.delete(id);
+  timer.callback();
+}
+
+test("maps sensor values, units and unchanged sample timestamps", () => {
+  const row = parseResponse(payload, timestamp);
+  assert.deepEqual(row, {
+    timestamp, temperature: 68, temperature_scale: "FAHRENHEIT", humidity: 40,
+    heater: "OFF", temperature_sample: sensorTime, humidity_sample: sensorTime, heater_raw: "OFF",
+  });
+  const next = parseResponse([...payload, { errors: [{}] }], "2025-01-01T12:05:00Z");
+  assert.equal(next.temperature_sample, sensorTime);
+});
+
+test("maps all active primary stages to ON and preserves the raw code", () => {
+  const response = structuredClone(payload);
+  const stage = response[0].data.endpoint.features[1].properties[0].primaryHeaterStageValue;
+  for (const [code, state] of [["OFF", "OFF"], ["STAGE_1", "ON"], ["STAGE_2", "ON"], ["STAGE_3", "ON"],
+    ["UNKNOWN", null], ["STAGE_4", null], [null, null]]) {
+    stage.value = code;
+    const row = parseResponse(response, timestamp);
+    assert.equal(row.heater, state);
+    assert.equal(row.heater_raw, code);
+  }
+});
+
+test("preserves missing and malformed fields as null and exposes unverified heater codes", () => {
+  const malformed = structuredClone(payload);
+  const [environment, heating] = malformed[0].data.endpoint.features;
+  const [, temperature, humidity] = environment.properties;
+  temperature.temperature.scale = "unknown";
+  temperature.timeOfSample = "2025-02-30T11:00:00Z";
+  humidity.relativeHumidityValue.value = 101;
+  humidity.timeOfSample = "2025-01-01T10:00:00";
+  for (const heater of ["ON", "SYNTHETIC_ACTIVE_STAGE", 0, false]) {
+    heating.properties[0].primaryHeaterStageValue.value = heater;
+    const parsed = parseResponse(malformed, timestamp);
+    assert.deepEqual(Object.values(parsed), [timestamp, null, null, null, null, null, null, heater]);
+  }
+  const missing = parseResponse([{ data: { endpoint: { features: [null, {}] } } }], timestamp);
+  assert.deepEqual(Object.values(missing), [timestamp, null, null, null, null, null, null, null]);
+});
+
+test("rejects malformed batches, GraphQL errors and a missing endpoint", () => {
+  for (const invalid of [payload[0], [], [null]]) {
+    assert.throws(() => parseResponse(invalid, timestamp), /Invalid GraphQL response/);
+  }
+  assert.throws(() => parseResponse([{ ...payload[0], errors: [{}] }], timestamp), /GraphQL returned errors/);
+  assert.throws(() => parseResponse([{ data: { endpoint: null } }], timestamp), /missing the thermostat endpoint/);
+});
+
+test("appends cooling columns and leaves them empty for old rows", () => {
+  assert.equal(toCsv([{ timestamp, heater: "OFF" }, { timestamp, heater_raw: 'a,"b"\nc', cooler: "ON", cooler_raw: "STAGE_2" }]),
+    "timestamp,temperature,temperature_scale,humidity,heater,temperature_sample,humidity_sample,heater_raw,cooler,cooler_raw\r\n" +
+    timestamp + ',,,,OFF,,,,,\r\n' + timestamp + ',,,,,,,"a,""b""\nc",ON,STAGE_2\r\n');
+});
+
+test("records cooling-only properties, preserves raw values, and distinguishes absent and unknown cooling", async () => {
+  const sample = raw => [{ data: { endpoint: { features: [{ properties: [
+    { __typename: "HvacCoolerStage", coolerStageValue: { value: raw } },
+  ] }] } } }];
+  for (const [raw, state] of [["OFF", "OFF"], ["STAGE_1", "ON"], ["STAGE_2", "ON"], ["STAGE_3", "ON"],
+    ["UNKNOWN", null], [undefined, null], ["STAGE_4", null], [0, null], [false, null]]) {
+    const row = parseResponse(sample(raw), timestamp, { requireMeasurementProperties: true });
+    assert.equal(row.cooler, state);
+    assert.equal(row.cooler_raw, raw ?? null);
+    assert.equal(row.heater, null);
+  }
+  assert.equal(Object.hasOwn(parseResponse(payload, timestamp), "cooler_raw"), false);
+  const { browser } = fixture(async (_url, request) => {
+    const [operation] = JSON.parse(request.body);
+    assert.equal(operation.query, require("node:fs").readFileSync(require.resolve("../tools/graphql/13-read-environment-hvac.graphql"), "utf8").trim());
+    return { ...ok(), json: async () => sample("STAGE_2") };
+  });
+  const logger = createTestLogger(browser);
+  assert.equal(await logger.start(options), true);
+  await flush();
+  assert.equal(logger.status().phase, "running");
+  assert.equal((await logger.data())[0].cooler_raw, "STAGE_2");
+  logger.stop();
+  await flush();
+});
+
+test("prevents duplicate starts across instances and persists through reload", async () => {
+  let calls = 0;
+  const { browser, saved, timers } = fixture(async (url, request) => {
+    assert.equal(url, "https://alexa.amazon.com/nexus/v1/graphql");
+    assert.equal(request.method, "POST");
+    assert.equal(request.credentials, "include");
+    assert.equal(request.mode, "cors");
+    assert.deepEqual(request.headers, {
+      accept: "*/*",
+      "accept-language": "en-US",
+      "content-type": "application/json",
+      "x-amzn-caller-package": "AlexaDCWebsiteAssets",
+    });
+    const batch = JSON.parse(request.body);
+    assert.equal(Array.isArray(batch), true);
+    assert.equal(batch.length, 1);
+    const [operation] = batch;
+    assert.deepEqual(Object.keys(operation), ["operationName", "query", "variables"]);
+    assert.equal(operation.operationName, "ReadEnvironment");
+    assert.deepEqual(operation.variables, { endpointId: options.endpointId });
+    assert.match(operation.query, /^query ReadEnvironment\(\$endpointId: String!\)/);
+    assert.match(operation.query, /endpoint\(id: \$endpointId\)/);
+    for (const type of ["TemperatureSensor", "RelativeHumidity", "HvacPrimaryHeaterStage"]) {
+      assert.ok(operation.query.includes("... on " + type));
+    }
+    assert.doesNotMatch(operation.query, /\bmutation\b/);
+    calls++;
+    return ok();
+  });
+  saved.set(key, JSON.stringify([{ timestamp }]));
+  const logger = createTestLogger(browser);
+  const otherTab = createTestLogger(browser);
+  assert.equal(await logger.start(options), true);
+  assert.equal(await logger.start(options), false);
+  assert.equal(await otherTab.start(options), false);
+  assert.match(otherTab.status().lastError, /another tab/);
+  await flush();
+  assert.deepEqual([...timers.values()].map(timer => timer.delay), [60_000]);
+  fire(timers, 60_000);
+  await flush();
+  assert.equal(calls, 2);
+  assert.equal(logger.status().lastHeaterRaw, "OFF");
+  assert.equal(logger.stop(), true);
+  assert.equal(logger.stop(), false);
+  await flush();
+  assert.equal(logger.status().phase, "idle");
+  assert.equal(timers.size, 0);
+  const rows = (await createTestLogger(browser).data());
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].timestamp, timestamp);
+  assert.equal(rows[1].timestamp, new Date(rows[1].timestamp).toISOString());
+  assert.equal(rows[1].temperature_sample, rows[2].temperature_sample);
+  assert.equal(await otherTab.start({ ...options, intervalMs: 1_500 }), true);
+  await flush();
+  assert.deepEqual([...timers.values()].map(timer => timer.delay), [1_500]);
+  otherTab.stop();
+  await flush();
+});
+
+test("stop aborts an in-flight poll and retains the lock until it settles", async () => {
+  let complete;
+  let signal;
+  const { browser, timers } = fixture((_url, request) => {
+    signal = request.signal;
+    return new Promise(resolve => { complete = resolve; });
+  });
+  const logger = createTestLogger(browser);
+  await logger.start(options);
+  assert.deepEqual([...timers.values()].map(timer => timer.delay), [30_000]);
+  logger.stop();
+  assert.equal(signal.aborted, true);
+  assert.equal(await createTestLogger(browser).start(options), false);
+  complete(ok());
+  await flush();
+  assert.deepEqual((await logger.data()), []);
+  assert.equal(timers.size, 0);
+  assert.equal(logger.status().phase, "idle");
+});
+
+test("reports request failures and retries without fabricating rows", async () => {
+  const unknownHeater = structuredClone(payload);
+  unknownHeater[0].data.endpoint.features[1].properties[0].primaryHeaterStageValue.value = "SYNTHETIC_ACTIVE_STAGE";
+  const responses = [
+    async () => ({ ...ok(), json: async () => { throw new Error("private body"); } }),
+    async (_url, { signal }) => new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    }),
+    async () => ({ ...ok(), json: async () => unknownHeater }),
+  ];
+  const { browser, timers, messages } = fixture((...args) => responses.shift()(...args));
+  let now = 0;
+  browser.performance.now = () => now;
+  const logger = createTestLogger(browser);
+  await logger.start(options);
+  await flush();
+  assert.match(logger.status().lastError, /invalid JSON/);
+  assert.match(messages.at(-1), /invalid JSON/);
+  assert.deepEqual((await logger.data()), []);
+  now += 60_000;
+  fire(timers, 60_000);
+  now += 30_000;
+  fire(timers, 30_000);
+  await flush();
+  assert.match(logger.status().lastError, /timed out/);
+  assert.equal((await logger.data()).length, 0);
+  now += 120_000;
+  fire(timers, 120_000);
+  await flush();
+  assert.equal(logger.status().lastError, null);
+  assert.equal((await logger.data()).length, 1);
+  assert.equal((await logger.data())[0].heater, null);
+  assert.equal(logger.status().lastHeaterRaw, "SYNTHETIC_ACTIVE_STAGE");
+  assert.equal((await createTestLogger(browser).data())[0].heater_raw, "SYNTHETIC_ACTIVE_STAGE");
+  logger.stop();
+  await flush();
+});
+
+test("stops polling and releases the lock after authorization failures", async () => {
+  for (const status of [401, 403]) {
+    let calls = 0;
+    const { browser, timers, saved } = fixture(async () => {
+      calls++;
+      return calls === 1 ? { ok: false, status } : ok();
+    });
+    const history = JSON.stringify([{ timestamp }]);
+    saved.set(key, history);
+    const logger = createTestLogger(browser);
+    assert.equal(await logger.start(options), true);
+    await flush();
+    assert.match(logger.status().lastError, new RegExp("authorization failed .*" + status));
+    assert.equal(logger.status().phase, "idle");
+    assert.equal(calls, 1);
+    assert.equal(timers.size, 0);
+    assert.equal(saved.get(key), history);
+    assert.equal(await logger.start(options), true);
+    await flush();
+    assert.equal((await logger.data()).length, 2);
+    logger.stop();
+    await flush();
+  }
+});
+
+test("backs off for consecutive server and network errors up to the cap", async () => {
+  let now = 0;
+  let calls = 0;
+  const { browser, timers, messages } = fixture(async () => {
+    if (++calls === 2) throw new Error("private transport details");
+    if (calls === 3) {
+      return { ...ok(), json: async () => { throw new TypeError("private body details"); } };
+    }
+    return { status: calls % 2 ? 502 : 503, ok: false };
+  });
+  browser.performance.now = () => now;
+  const logger = createTestLogger(browser);
+  await logger.start(options);
+  for (const delay of [120_000, 240_000, 480_000, 900_000, 900_000]) {
+    await flush();
+    assert.deepEqual([...timers.values()].map(timer => timer.delay), [delay]);
+    assert.match(logger.status().lastError, /Backoff/);
+    assert.doesNotMatch(messages.at(-1), /private/);
+    assert.deepEqual((await logger.data()), []);
+    now += delay;
+    fire(timers, delay);
+  }
+  logger.stop();
+  await flush();
+});
+
+test("backs off on rate limits, honors Retry-After and resets after success", async () => {
+  const limited = (status, retryAfter = null) => ({
+    ok: false, status, headers: new Headers(retryAfter ? { "Retry-After": retryAfter } : {}),
+  });
+  const replies = [limited(429), limited(429, "300"), ok(), limited(429)];
+  const { browser, timers, messages } = fixture(async () => replies.shift());
+  let now = 0;
+  browser.performance.now = () => now;
+  const logger = createTestLogger(browser);
+  await logger.start(options);
+  for (const [delay, rows] of [[120_000, 0], [300_000, 0], [60_000, 1]]) {
+    await flush();
+    assert.equal((await logger.data()).length, rows);
+    assert.deepEqual([...timers.values()].map(timer => timer.delay), [delay]);
+    now += delay;
+    fire(timers, delay);
+  }
+  await flush();
+  assert.match(logger.status().lastError, /HTTP 429.*120 s/);
+  assert.match(messages.at(-1), /rate limit.*Backoff.*120 s/);
+  assert.deepEqual([...timers.values()].map(timer => timer.delay), [120_000]);
+  logger.stop();
+  await flush();
+  assert.equal(timers.size, 0);
+});
+
+test("honors an HTTP-date Retry-After on service unavailable", async t => {
+  t.mock.method(Date, "now", () => Date.parse("2025-01-01T12:00:00Z"));
+  const { browser, timers } = fixture(async () => ({
+    ok: false, status: 503,
+    headers: new Headers({ "Retry-After": "Wed, 01 Jan 2025 12:10:00 GMT" }),
+  }));
+  const logger = createTestLogger(browser);
+  await logger.start(options);
+  await flush();
+  assert.match(logger.status().lastError, /HTTP 503.*600 s/);
+  assert.deepEqual([...timers.values()].map(timer => timer.delay), [600_000]);
+  logger.stop();
+  await flush();
+});
+
+test("requires an endpoint ID and preserves unreadable or full storage", async () => {
+  let calls = 0;
+  const { browser, saved, timers } = fixture(async () => { calls++; return ok(); });
+  const logger = createTestLogger(browser);
+  for (const endpointId of [null, " ", "YOUR_DEVICE_ENDPOINT_ID"]) {
+    await assert.rejects(logger.start({ endpointId }), /Provide your thermostat endpointId/);
+  }
+  saved.set(key, "invalid");
+  assert.equal(await logger.start(options), false);
+  assert.equal(saved.get(key), "invalid");
+  const history = JSON.stringify([{ timestamp }]);
+  saved.set(key, history);
+  const append = browser.testStorage.append;
+  browser.testStorage.append = async () => { throw new Error("quota"); };
+  assert.equal(await logger.start(options), true);
+  await flush();
+  assert.match(logger.status().lastError, /Cannot save/);
+  assert.equal(logger.status().phase, "idle");
+  assert.equal(timers.size, 0);
+  assert.equal(calls, 1);
+  assert.equal(saved.get(key), history);
+  browser.testStorage.append = append;
+  assert.equal(await logger.start(options), true);
+  await flush();
+  assert.equal((await logger.data()).length, 2);
+  logger.stop();
+  await flush();
+});
+
+test("announces the installed version and preserves an existing logger and history", () => {
+  const fs = require("node:fs");
+  const vm = require("node:vm");
+  const script = fs.readFileSync(require.resolve("../logger.js"), "utf8");
+  const { browser, messages, saved } = fixture();
+  const history = JSON.stringify([{ timestamp }]);
+  saved.set(key, history);
+  const context = vm.createContext({ window: browser, TextEncoder });
+  vm.runInContext(script, context);
+  const instance = browser.roomLogger;
+  assert.equal(instance.version, "1.0.0");
+  assert.match(messages.at(-1), /v1\.0\.0 loaded.*Start logging/);
+  vm.runInContext(script, context);
+  assert.equal(browser.roomLogger, instance);
+  assert.match(messages.at(-1), /v1\.0\.0 is already loaded/);
+  for (const [previous, label] of [[{ version: "0.9.2" }, "v0.9.2"], [{}, "unversioned"]]) {
+    browser.roomLogger = previous;
+    previous.stop = () => assert.fail("existing logger must not be stopped automatically");
+    vm.runInContext(script, context);
+    assert.equal(browser.roomLogger, previous);
+    assert.ok(messages.at(-1).includes("Current: " + label));
+    assert.match(messages.at(-1), /v1\.0\.0.*stop.*reload Alexa Web/);
+  }
+  assert.equal(saved.get(key), history);
+});
+
+test("reports one measurement line per saved sample and respects verbose false", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(timestamp) });
+  const { browser, messages, saved, timers } = fixture();
+  saved.set(key, JSON.stringify([{ timestamp }]));
+  const logger = createTestLogger(browser);
+  assert.equal(await logger.start(options), true);
+  await flush();
+  assert.deepEqual(messages, [
+    "[roomLogger] Logging started (interval 60 s).",
+    "[roomLogger] " + new Date(timestamp).toLocaleString() +
+      ' | Temp 68 °F | Humidity 40 %RH | Heater OFF (raw "OFF") | Session #1' +
+      " | Temp sample age 59.9 s | Humidity sample age 59.9 s",
+  ]);
+  fire(timers, 60_000);
+  await flush();
+  assert.match(messages.at(-1), /Session #2/);
+  logger.stop();
+  await flush();
+  assert.match(messages.at(-1), /Logging stopped.*2/);
+
+  assert.equal(await logger.start({ ...options, verbose: false }), true);
+  await flush();
+  logger.stop();
+  await flush();
+  assert.match(messages.at(-2), /Logging started/);
+  assert.match(messages.at(-1), /Logging stopped.*1/);
+  assert.equal((await logger.data()).length, 4);
+});
+
+const alexaGraphql = "https://alexa.amazon.com/nexus/v1/graphql";
+const requestFor = endpointId => ({ operationName: "KoshuThermostatControlMolecule", variables: { endpointId } });
+const discoveredDevice = (id, fields = {}) => ({ id, endpointId: id, friendlyName: "Synthetic thermostat",
+  enablement: "ENABLED", displayCategories: { primary: { value: "THERMOSTAT" } }, ...fields });
+const listed = (endpoints, fields = {}) => ({ ...ok(), json: async () => [{ data: { listEndpoints: {
+  endpoints, completeResult: true, paginationInfo: { nextToken: null }, ...fields,
+} } }] });
+
+test("automatically uses a unique enabled thermostat from a complete list and remembers it after a save", async () => {
+  const calls = [];
+  const { browser, saved, messages } = fixture(async (url, init) => {
+    const [operation] = JSON.parse(init.body);
+    calls.push({ url, init, operation });
+    return operation.operationName === "DiscoverThermostats" ? listed([
+      discoveredDevice("disabled-device", { enablement: "DISABLED" }),
+      discoveredDevice(options.endpointId), discoveredDevice(options.endpointId),
+      discoveredDevice("wrong-category", { displayCategories: { primary: { value: "LIGHT" } } }),
+    ]) : ok();
+  });
+  const logger = createTestLogger(browser);
+  assert.equal(await logger.start(), true);
+  await flush();
+  assert.equal(await logger.count(), 1);
+  assert.deepEqual(calls.map(call => call.operation.operationName), ["DiscoverThermostats", "ReadEnvironment"]);
+  const [discovery, read] = calls;
+  assert.equal(discovery.url, alexaGraphql);
+  for (const field of ["method", "credentials", "mode", "headers", "redirect"]) {
+    assert.deepEqual(discovery.init[field], read.init[field]);
+  }
+  assert.deepEqual(discovery.operation.variables, {});
+  assert.equal(discovery.operation.query.trim(), require("node:fs").readFileSync(
+    require.resolve("../tools/graphql/12-discover-thermostats.graphql"), "utf8").trim());
+  assert.deepEqual(read.operation.variables, options);
+  assert.doesNotMatch(messages.join("\n") + saved.get(key), /synthetic-device|Synthetic thermostat/);
+  logger.stop();
+  await flush();
+  assert.equal(await logger.start(), true);
+  await flush();
+  assert.deepEqual(calls.map(call => call.operation.operationName), ["DiscoverThermostats", "ReadEnvironment", "ReadEnvironment"]);
+  logger.stop();
+  await flush();
+});
+
+test("repeats discovery until a usable measurement has been saved", async () => {
+  let lookups = 0;
+  let measurement = ok();
+  const { browser } = fixture(async (_url, init) => {
+    if (JSON.parse(init.body)[0].operationName !== "DiscoverThermostats") return measurement;
+    lookups++;
+    return listed([discoveredDevice(options.endpointId)]);
+  });
+  const append = browser.testStorage.append;
+  browser.testStorage.append = async () => { throw new Error("synthetic storage error"); };
+  const logger = createTestLogger(browser);
+  assert.equal(await logger.start(), true);
+  await flush();
+  assert.equal(logger.status().phase, "idle");
+  assert.equal(await logger.count(), 0);
+  browser.testStorage.append = append;
+  measurement = { ...ok(), json: async () => [{ data: { endpoint: {
+    features: [{ properties: [{ __typename: "TemperatureSensor", temperature: null }] }],
+  } } }] };
+  assert.equal(await logger.start(), true);
+  await flush();
+  assert.equal(lookups, 2);
+  assert.equal(await logger.count(), 1);
+  logger.stop();
+  await flush();
+  measurement = ok();
+  assert.equal(await logger.start(), true);
+  await flush();
+  assert.equal(lookups, 3);
+  assert.equal(await logger.count(), 2);
+  logger.stop();
+  await flush();
+});
+
+test("falls back without choosing from an empty, incomplete, unsupported, or unusable list", async t => {
+  const device = discoveredDevice(options.endpointId);
+  for (const [label, reply] of [
+    ["empty", listed([])],
+    ["incomplete", listed([device], { completeResult: false })],
+    ["continuation token", listed([device], { paginationInfo: { nextToken: "synthetic-token" } })],
+    ["invalid pagination info", listed([device], { paginationInfo: true })],
+    ["invalid devices", listed([null, discoveredDevice("disabled", { enablement: "DISABLED" }),
+      discoveredDevice("mismatched", { endpointId: "other-id" }), discoveredDevice("")])],
+    ["unsupported", { ...ok(), json: async () => [{ errors: [{ extensions: { code: "GRAPHQL_VALIDATION_FAILED" } }] }] }],
+  ]) {
+    await t.test(label, async () => {
+      const { browser, timers } = fixture(async () => reply);
+      const original = browser.fetch;
+      const logger = createTestLogger(browser);
+      const starting = logger.start();
+      await flush();
+      assert.equal(logger.status().phase, "discovering");
+      assert.equal(await logger.count(), 0);
+      assert.notEqual(browser.fetch, original);
+      assert.equal(logger.stop(), true);
+      assert.equal(await starting, false);
+      assert.equal(browser.fetch, original);
+      assert.equal(timers.size, 0);
+    });
+  }
+});
+
+test("reports authorization and rate limits without passive fallback or a scheduled retry", async () => {
+  const limited = { status: 429, headers: new Headers({ "Retry-After": "180" }) };
+  const forbidden = { ...ok(), json: async () => [{ errors: [{ message: "private-device-name",
+    extensions: { code: "FORBIDDEN" } }] }] };
+  for (const [reply, message] of [[{ status: 401 }, /authorization/], [{ status: 403 }, /authorization/],
+    [forbidden, /authorization/],
+    [{ ...ok(), status: 400, json: async () => [{ errors: [{ message: "Unauthorized" }] }] }, /authorization/],
+    [{ ...ok(), json: async () => [{ errors: [{ extensions: { code: "THROTTLED" } }] }] }, /rate limited.*120 s/],
+    [limited, /rate limited.*180 s/]]) {
+    let requests = 0;
+    let now = 0;
+    const { browser, timers, messages } = fixture(async () => { requests++; return reply; });
+    browser.performance.now = () => now;
+    const original = browser.fetch;
+    const logger = createTestLogger(browser);
+    assert.equal(await logger.start(), false);
+    assert.match(logger.status().lastError, message);
+    assert.equal(browser.fetch, original);
+    assert.equal(timers.size, 0);
+    assert.doesNotMatch(messages.join("\n"), /private-device-name/);
+    if (reply === limited) {
+      assert.equal(await logger.start(), false);
+      assert.equal(requests, 1);
+      now = 180_000;
+      assert.equal(await logger.start(), false);
+      assert.equal(requests, 2);
+    }
+  }
+});
+
+test("ignores a late successful lookup after cancellation or timeout", async () => {
+  for (const interruption of ["cancel", "timeout"]) {
+    let finish;
+    let signal;
+    const { browser, timers } = fixture(async (_url, init) => {
+      signal = init.signal;
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const original = browser.fetch;
+    const logger = createTestLogger(browser);
+    const started = logger.start();
+    assert.equal(logger.status().phase, "finding");
+    if (interruption === "timeout") fire(timers, 30_000);
+    else assert.equal(logger.stop(), true);
+    assert.equal(await started, false);
+    assert.equal(signal.aborted, true);
+    if (interruption === "timeout") assert.match(logger.status().lastError, /request timed out/);
+    finish(listed([discoveredDevice(options.endpointId)]));
+    await flush();
+    assert.equal(logger.status().phase, "idle");
+    assert.equal(browser.fetch, original);
+    assert.equal(timers.size, 0);
+    assert.equal(await logger.count(), 0);
+  }
+});
+
+test("starts for the first passively detected thermostat and keeps start options", async () => {
+  const requests = [];
+  const { browser, messages, timers } = fixture(async (url, init) => {
+    requests.push([url, init]);
+    return ok();
+  });
+  const original = browser.fetch;
+  const logger = createTestLogger(browser);
+  const starting = logger.start({ intervalMs: 5_000, verbose: false });
+  assert.equal(logger.status().phase, "finding");
+  await flush();
+  assert.equal(logger.status().phase, "discovering");
+  assert.equal(await logger.start(options), false);
+  assert.equal(requests.length, 1);
+  const control = JSON.stringify([requestFor("synthetic-detected"), requestFor("synthetic-second")]);
+  await browser.fetch("https://example.invalid/nexus/v1/graphql", { method: "POST", body: control });
+  await browser.fetch(alexaGraphql, { method: "POST", body: JSON.stringify({ operationName: "Unrelated" }) });
+  assert.equal(logger.status().phase, "discovering");
+  const observed = browser.fetch("/nexus/v1/graphql", { method: "POST", body: control });
+  assert.equal(browser.fetch, original);
+  assert.equal(await logger.start(), false);
+  await observed;
+  assert.equal(await starting, true);
+  await flush();
+  assert.deepEqual([...timers.values()].map(timer => timer.delay), [5_000]);
+  assert.equal(JSON.parse(requests.at(-1)[1].body)[0].variables.endpointId, "synthetic-detected");
+  assert.ok(messages.every(message => !/synthetic-detected|Session #/.test(message)));
+  assert.equal((await logger.data()).length, 1);
+  assert.ok(!JSON.stringify((await logger.data())).includes("synthetic-detected"));
+  logger.stop();
+  await flush();
+});
+
+test("discovers through Request or XHR and restores both wrappers", async () => {
+  for (const transport of ["fetch", "xhr"]) {
+    const { browser } = fixture();
+    browser.Request = Request;
+    browser.XMLHttpRequest = class {
+      open() {}
+      send() {}
+    };
+    const originalFetch = browser.fetch;
+    const originalOpen = browser.XMLHttpRequest.prototype.open;
+    const originalSend = browser.XMLHttpRequest.prototype.send;
+    const logger = createTestLogger(browser);
+    const starting = logger.start();
+    await flush();
+    assert.equal(logger.status().phase, "discovering");
+    const body = JSON.stringify(requestFor("synthetic-device"));
+    if (transport === "fetch") {
+      const request = new Request(alexaGraphql, { method: "POST", body });
+      await browser.fetch(request);
+      assert.equal(request.bodyUsed, false);
+    } else {
+      const xhr = new browser.XMLHttpRequest();
+      xhr.open("POST", alexaGraphql);
+      xhr.send(body);
+    }
+    assert.equal(await starting, true);
+    assert.equal(browser.fetch, originalFetch);
+    assert.equal(browser.XMLHttpRequest.prototype.open, originalOpen);
+    assert.equal(browser.XMLHttpRequest.prototype.send, originalSend);
+    logger.stop();
+    await flush();
+  }
+});
+
+test("cancels passive discovery and times it out after five minutes without polling", async () => {
+  const { browser, timers, messages } = fixture(async (_url, init) => {
+    assert.equal(JSON.parse(init.body)[0].operationName, "DiscoverThermostats");
+    return { status: 404 };
+  });
+  const original = browser.fetch;
+  const logger = createTestLogger(browser);
+  const cancelled = logger.start();
+  await flush();
+  assert.equal(logger.status().phase, "discovering");
+  assert.equal(logger.stop(), true);
+  assert.equal(await cancelled, false);
+  assert.equal(timers.size, 0);
+  assert.equal(browser.fetch, original);
+  const timedOut = logger.start();
+  await flush();
+  assert.deepEqual([...timers.values()].map(timer => timer.delay), [300_000]);
+  fire(timers, 300_000);
+  assert.equal(await timedOut, false);
+  assert.equal(browser.fetch, original);
+  assert.equal(logger.status().phase, "idle");
+  assert.match(messages.at(-1), /timed out after five minutes.*Start logging/);
+});
+
+test("formats sensor sample ages using seconds, minutes, or hours without changing stored time", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(timestamp) });
+  for (const [seconds, label] of [[43.7, "43.7 s"], [192, "3 min 12 s"], [2399, "39 min 59 s"],
+    [7920, "2 h 12 min"], [-192, "-3 min 12 s"], [null, "unknown"]]) {
+    const sample = structuredClone(payload);
+    const properties = sample[0].data.endpoint.features[0].properties;
+    properties[1].timeOfSample = seconds === null ? null : new Date(Date.now() - seconds * 1000).toISOString();
+    const { browser, messages } = fixture(async () => ({ ...ok(), json: async () => sample }));
+    const logger = createTestLogger(browser);
+    await logger.start(options);
+    await flush();
+    assert.ok(messages.at(-1).includes("Temp sample age " + label + " |"));
+    assert.equal((await logger.data())[0].timestamp, timestamp);
+    logger.stop();
+    await flush();
+  }
+});
+
+test("schema inspection sends a read-only introspection query and prints schema fields only", async () => {
+  const fs = require("node:fs");
+  const vm = require("node:vm");
+  const script = fs.readFileSync(require.resolve("../tools/inspect-alexa-schema.js"), "utf8");
+  const tables = [];
+  await vm.runInNewContext(script, {
+    location: { origin: "https://alexa.amazon.com" },
+    URL, AbortSignal,
+    console: { info() {}, table: table => tables.push(JSON.stringify(table)), warn: assert.fail },
+    fetch: async (url, request) => {
+      assert.equal(url, alexaGraphql);
+      assert.equal(request.credentials, "include");
+      const [operation] = JSON.parse(request.body);
+      assert.match(operation.query, /^query InspectAlexaReadSchema/);
+      assert.match(operation.query, /__schema/);
+      assert.equal(operation.variables.inspectType, false);
+      const type = { kind: "SCALAR", name: "String" };
+      return { ok: true, json: async () => [{
+        data: { __schema: { queryType: { name: "Query", fields: [
+          { name: "syntheticField", args: [{ name: "id", type }], type, ignored: "synthetic-extra" },
+        ] } } },
+      }] };
+    },
+  });
+  assert.deepEqual(tables.map(JSON.parse), [[{
+    field: "syntheticField", arguments: "id: String", returns: "String",
+  }]]);
+});
