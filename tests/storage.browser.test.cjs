@@ -10,7 +10,7 @@ const databaseName = "amazon_smart_thermostat_logger";
 const layoutKey = "thermostat_dashboard_layout";
 const origin = "https://alexa.amazon.com";
 const url = origin + "/offline-storage-test";
-const options = { endpointId: "synthetic-device", intervalMs: 1_000, verbose: false };
+const options = { endpointId: "synthetic-device", intervalMs: 60_000, verbose: false };
 const day = 86_400_000;
 const midnight = Date.UTC(2025, 1, 12);
 const stamp = offset => new Date(midnight + offset).toISOString();
@@ -323,6 +323,29 @@ test("restores version 2 and round-trips version 3 cooling without filling legac
     const invalid = { ...current, measurements: [{ ...active, row: { ...active.row, cooler_raw: {} } }] };
     await assert.rejects(page.evaluate(source => roomLogger.restore(source), JSON.stringify(invalid)), /Invalid measurement/);
     assert.deepEqual(await data(page), current.measurements.map(entry => entry.row));
+  });
+});
+
+test("restores sub-minute recording metadata and preserves continuity in historical readings", async () => {
+  await session(async (page, _, recorded) => {
+    const recording = { intervalMs: 1_000, session: "00000000-0000-4000-8000-000000000001" };
+    const measurements = [
+      [0, "ON", "STAGE_1"], [1_000, "ON", "STAGE_1"], [3_001, "OFF", "OFF"], [4_001, "OFF", "OFF"],
+    ].map(([offset, heater, heater_raw]) => ({
+      row: { ...oldRows[0], timestamp: stamp(offset), heater, heater_raw }, recording,
+    }));
+    for (const source of [backupV2(measurements), backupV3(measurements)]) {
+      const restored = await confirmed(page, () =>
+        page.evaluate(backup => roomLogger.restore(backup), JSON.stringify(source)));
+      assert.equal(restored.result, true);
+      assert.deepEqual(await data(page), measurements.map(entry => entry.row));
+      const exported = await downloadText(page, () => page.evaluate(() => roomLogger.backup()));
+      assert.deepEqual(JSON.parse(exported), backupV3(measurements));
+    }
+    await waitForText(page, "total", /^4$/);
+    await waitForText(page, "fullCoverage", /^50\.0%$/);
+    await waitForText(page, "duty", /^50\.0%$/);
+    assert.equal(recorded.polls, 0);
   });
 });
 

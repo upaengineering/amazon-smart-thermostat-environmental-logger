@@ -1,5 +1,7 @@
 # Alexa Web thermostat queries
 
+Use the documents against Alexa Web only if you can establish that the applicable terms or permission from Amazon allow the requests. Static validation runs offline. [Terms and live access](../../README.md#before-using-alexa-web)
+
 | Query | Reads |
 | --- | --- |
 | `00-read-environment-baseline.graphql` | The original live-tested `ReadEnvironment` selection, used by the diagnostic |

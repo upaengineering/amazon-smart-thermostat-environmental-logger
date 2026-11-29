@@ -10,6 +10,7 @@ test("shows, updates and tears down the dashboard without its own requests", asy
   try {
     const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1000, height: 900 } });
     const page = await context.newPage();
+    await page.clock.install();
     const messages = [];
     page.on("pageerror", error => messages.push(error.message));
     const origin = "https://alexa.amazon.com";
@@ -75,7 +76,7 @@ test("shows, updates and tears down the dashboard without its own requests", asy
     assert.equal(polls, 0);
     assert.deepEqual(unexpected, []);
 
-    await page.evaluate(() => roomLogger.start({ endpointId: "synthetic-device", intervalMs: 1000, verbose: false }));
+    await page.evaluate(() => roomLogger.start({ endpointId: "synthetic-device", intervalMs: 60_000, verbose: false }));
     await page.waitForFunction(() => Number(document.querySelector("aside").shadowRoot.getElementById("total").textContent) >= 6);
     assert.equal(await host.locator("#phase").textContent(), "Recording");
     assert.equal(await host.locator("#heater").textContent(), "ON · Stage 3");
@@ -84,6 +85,7 @@ test("shows, updates and tears down the dashboard without its own requests", asy
     await host.locator("#zoomControls").waitFor();
     const zoom = await host.locator("#viewBounds time").evaluateAll(elements => elements.map(node => node.dateTime));
     const previousCount = await page.evaluate(() => roomLogger.count());
+    await page.clock.fastForward(61_000);
     await page.waitForFunction(async before => await roomLogger.count() > before, previousCount);
     await page.waitForFunction(before => Number(document.querySelector("aside").shadowRoot
       .getElementById("total").textContent) > before, previousCount);
@@ -111,6 +113,7 @@ test("shows, updates and tears down the dashboard without its own requests", asy
     assert.equal(await host.locator("canvas").isVisible(), false);
     const beforeTabPolling = await page.evaluate(() => roomLogger.count());
     const draws = await page.evaluate(() => window.chartDraws);
+    await page.clock.fastForward(61_000);
     await page.waitForFunction(async before => await roomLogger.count() > before, beforeTabPolling);
     assert.equal(await page.evaluate(() => window.chartDraws), draws);
     await host.getByRole("tab", { name: "Monitor" }).click();
@@ -137,6 +140,7 @@ test("shows, updates and tears down the dashboard without its own requests", asy
     const countBeforeMinimize = await page.evaluate(() => roomLogger.count());
     await host.getByRole("button", { name: "Minimize dashboard" }).click();
     assert.equal(await host.locator("#observedStages").isVisible(), false);
+    await page.clock.fastForward(61_000);
     await page.waitForFunction(async count => await roomLogger.count() > count, countBeforeMinimize);
     await host.getByRole("button", { name: "Restore dashboard" }).click();
     assert.equal(await page.evaluate(() => roomLogger.status().phase), "running");
@@ -144,6 +148,7 @@ test("shows, updates and tears down the dashboard without its own requests", asy
     await host.getByRole("button", { name: "Close dashboard" }).click();
     assert.equal(await host.count(), 0);
     const countOnClose = await page.evaluate(() => roomLogger.count());
+    await page.clock.fastForward(61_000);
     await page.waitForFunction(async count => await roomLogger.count() > count, countOnClose);
     await page.evaluate(() => roomLogger.stop());
     await page.waitForFunction(() => roomLogger.status().phase === "idle");

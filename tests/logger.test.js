@@ -158,6 +158,34 @@ test("records cooling-only properties, preserves raw values, and distinguishes a
   await flush();
 });
 
+test("requires at least 60 seconds for new recordings before requesting discovery or measurements", async () => {
+  let requests = 0;
+  const { browser, timers } = fixture(async () => { requests++; return ok(); });
+  const logger = createTestLogger(browser);
+  for (const intervalMs of [1_000, 59_999, 60_000.5, 2_147_483_648]) {
+    for (const settings of [{ intervalMs }, { ...options, intervalMs }]) {
+      await assert.rejects(logger.start(settings), /intervalMs must be an integer between 60000 and 2147483647/);
+    }
+  }
+  assert.equal(requests, 0);
+  assert.equal(timers.size, 0);
+  assert.equal(await logger.count(), 0);
+  assert.equal(logger.status().phase, "idle");
+
+  for (const [index, intervalMs] of [undefined, 60_000, 60_001, 300_000].entries()) {
+    assert.equal(await logger.start({ ...options, intervalMs }), true);
+    await flush();
+    assert.equal(logger.status().phase, "running");
+    assert.equal(logger.status().intervalMs, intervalMs ?? 60_000);
+    assert.deepEqual([...timers.values()].map(timer => timer.delay), [intervalMs ?? 60_000]);
+    assert.equal(requests, index + 1);
+    assert.equal(await logger.count(), index + 1);
+    assert.equal(logger.stop(), true);
+    await flush();
+    assert.equal(timers.size, 0);
+  }
+});
+
 test("prevents duplicate starts across instances and persists through reload", async () => {
   let calls = 0;
   const { browser, saved, timers } = fixture(async (url, request) => {
@@ -210,9 +238,9 @@ test("prevents duplicate starts across instances and persists through reload", a
   assert.equal(rows[0].timestamp, timestamp);
   assert.equal(rows[1].timestamp, new Date(rows[1].timestamp).toISOString());
   assert.equal(rows[1].temperature_sample, rows[2].temperature_sample);
-  assert.equal(await otherTab.start({ ...options, intervalMs: 1_500 }), true);
+  assert.equal(await otherTab.start({ ...options, intervalMs: 60_001 }), true);
   await flush();
-  assert.deepEqual([...timers.values()].map(timer => timer.delay), [1_500]);
+  assert.deepEqual([...timers.values()].map(timer => timer.delay), [60_001]);
   otherTab.stop();
   await flush();
 });
@@ -572,7 +600,7 @@ test("stops on mixed GraphQL failures while keeping the rate deadline for manual
     assert.equal(await logger.count(), 0);
     assert.equal(timers.size, 0);
     now = 180_000;
-    assert.equal(await logger.start({ ...options, intervalMs: 1000 }), false);
+    assert.equal(await logger.start({ ...options, intervalMs: 60_000 }), false);
     assert.match(logger.status().lastError, /Wait 420 s/);
     now = 599_999;
     assert.equal(await logger.start(), false);
@@ -1086,7 +1114,7 @@ test("starts for the first passively detected thermostat and keeps start options
   });
   const original = browser.fetch;
   const logger = createTestLogger(browser);
-  const starting = logger.start({ intervalMs: 5_000, verbose: false });
+  const starting = logger.start({ intervalMs: 300_000, verbose: false });
   assert.equal(logger.status().phase, "finding");
   await flush();
   assert.equal(logger.status().phase, "discovering");
@@ -1102,7 +1130,7 @@ test("starts for the first passively detected thermostat and keeps start options
   await observed;
   assert.equal(await starting, true);
   await flush();
-  assert.deepEqual([...timers.values()].map(timer => timer.delay), [5_000]);
+  assert.deepEqual([...timers.values()].map(timer => timer.delay), [300_000]);
   assert.equal(JSON.parse(requests.at(-1)[1].body)[0].variables.endpointId, "synthetic-detected");
   assert.ok(messages.every(message => !/synthetic-detected|Session #/.test(message)));
   assert.equal((await logger.data()).length, 1);

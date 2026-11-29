@@ -4,11 +4,11 @@ Record and review temperature, relative humidity, and primary heating and coolin
 
 ![Monitor showing recent temperature, humidity, heating, and cooling using synthetic readings](docs/images/dashboard-monitor.png)
 
-This is an independent, experimental open-source research project that uses an unofficial Alexa Web interface. Basic operation and the cooling `OFF` display were confirmed on a real Amazon Smart Thermostat. Cooling ON stages and transitions remain unverified on hardware. [Verification history](docs/development.md#verification-history)
+This independent, experimental open-source project uses an unofficial internal Alexa Web API. The logger is read-only and leaves thermostat settings and device controls untouched. Basic operation and the cooling `OFF` display were confirmed on a real Amazon Smart Thermostat. Cooling ON stages, transitions, and long-duration operation with this version remain unverified on hardware. [Verification history](docs/development.md#verification-history)
 
 ## Why use this logger?
 
-Turn your existing Amazon Smart Thermostat into an environmental data logger. The logger uses your existing Alexa Web sign-in and saves measurements in your browser. Recording requires no extra sensors, dedicated hardware, separate server, or software installation.
+Turn your existing Amazon Smart Thermostat into an environmental data logger. The logger uses your existing Alexa Web sign-in, leaves credentials under browser control, and saves measurements in your browser. Recording requires no extra sensors, dedicated hardware, separate server, or software installation.
 
 Compare temperature, relative humidity, heating, and cooling on a shared timeline. Review days or weeks of history, zoom into an individual cycle, and switch between heating and cooling duty cycle, estimated runtime, and average ON and OFF durations. The dashboard handles daily use without programming or Python. Measurements stay in your browser and you can export them as CSV for your own analysis.
 
@@ -18,7 +18,7 @@ Use the synthetic CSV and local Python tools to make charts and inspect the stat
 
 ## Before using Alexa Web
 
-This project is unaffiliated with Amazon. Read-only, noncommercial use alone does not establish permission to collect data automatically. Amazon's restrictions on automated data collection and its terms for agents may apply. Run live logging only if you can establish that the applicable terms or permission from Amazon allow it. Service changes, rate limits, or access restrictions may interrupt logging. The MIT License covers this project's code and grants no access rights to Amazon services. [Amazon Conditions of Use](https://digprjsurvey.amazon.com/csad/help/node/GLSBYFE9MGKKQXXM) · [Alexa Terms of Use](https://digprjsurvey.amazon.com/csad/help/node/201809740)
+This project is unaffiliated with Amazon. Read-only, noncommercial use alone does not establish permission to collect data automatically. Amazon's restrictions on automated data collection and its terms for agents may apply. Run live logging only if you can establish that the applicable terms or permission from Amazon allow it. Respect access restrictions and rate limits. Changes to the internal API may interrupt logging. The code is provided as is, without warranty, under the MIT License. The license grants no access rights to Amazon services. [Amazon Conditions of Use](https://digprjsurvey.amazon.com/csad/help/node/GLSBYFE9MGKKQXXM) · [Alexa Terms of Use](https://digprjsurvey.amazon.com/csad/help/node/201809740) · [MIT License](LICENSE)
 
 ### Requirements for live logging
 
@@ -41,10 +41,12 @@ This project is unaffiliated with Amazon. Read-only, noncommercial use alone doe
 
 Code run in Developer Tools has the permissions of the signed-in page. Verify the source and distribution before running it. Stop if you cannot establish what the code does or trust where it came from. Treat browser security warnings as a reason to pause and review. [Chrome DevTools guidance on self-XSS](https://developer.chrome.com/blog/self-xss)
 
+When installing from a published release, open this guide at that release's tag. The source link below then opens the reviewed version at the same tag.
+
 1. Sign in to Alexa Web with the account that has your thermostat. [Alexa Web](https://alexa.amazon.com/)
 2. In a separate tab, open the logger source and review it. Use GitHub's copy button, or open **Raw** and copy the entire file with **Ctrl+A**, then **Ctrl+C** on Windows, or **Command+A**, then **Command+C** on Mac. [logger.js](logger.js)
 3. Return to the Alexa Web tab. Open Developer Tools with **Ctrl+Shift+I** on Windows or **Command+Option+I** on Mac, then select **Console**. Paste the complete, reviewed logger code and press **Enter**. Stop if the browser warns against pasting. The dashboard opens and shows any saved history.
-4. In **Monitor**, choose **1 minute**, **5 minutes**, or **10 minutes** under **Polling interval**, then select **Start logging**. The default is one minute.
+4. In **Monitor**, choose **1 minute**, **5 minutes**, or **10 minutes** under **Polling interval**, then select **Start logging**. One minute is the default and the shortest interval allowed for a new recording.
 5. Wait for **Finding thermostat**. If Alexa returns a complete list with one eligible thermostat, recording starts automatically. If there are several, choose one and select **Use thermostat**. **Cancel** ends detection or selection.
 6. Look for **Recording** in the title bar. Check that **Saved readings** increases and **Last recorded** updates. Select **Stop logging** when finished. Once a reading has been saved, **Start logging** on the same page can reuse the thermostat until you reload the page.
 

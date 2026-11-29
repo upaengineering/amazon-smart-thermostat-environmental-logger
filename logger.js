@@ -70,7 +70,8 @@
     "timestamp", "temperature", "temperature_scale", "humidity", "heater",
     "temperature_sample", "humidity_sample", "heater_raw", "cooler", "cooler_raw",
   ];
-  const defaultIntervalMs = 60_000;
+  const minPollingIntervalMs = 60_000;
+  const defaultIntervalMs = minPollingIntervalMs;
   const maxBackoffMs = 15 * 60_000;
   const requestTimeoutMs = 30_000;
   const discoveryTimeoutMs = 300_000;
@@ -3350,8 +3351,8 @@
       }
       if (!browser.navigator.locks) throw new Error("This browser does not support Web Locks");
       const intervalMs = options.intervalMs ?? defaultIntervalMs;
-      if (!validInterval(intervalMs)) {
-        throw new Error("intervalMs must be an integer between 1000 and 2147483647");
+      if (!validInterval(intervalMs) || intervalMs < minPollingIntervalMs) {
+        throw new Error("intervalMs must be an integer between " + minPollingIntervalMs + " and " + maxTimerMs);
       }
       const suppliedId = typeof options.endpointId === "string" ? options.endpointId.trim() : "";
       if (options.endpointId !== undefined && (!suppliedId || suppliedId === "YOUR_DEVICE_ENDPOINT_ID")) {

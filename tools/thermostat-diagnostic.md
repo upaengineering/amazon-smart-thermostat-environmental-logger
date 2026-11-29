@@ -1,5 +1,7 @@
 # One-shot thermostat diagnostics
 
+Use live diagnostics only if you can establish that the applicable terms or permission from Amazon allow the requests. Respect any rate limits and access restrictions. Review the DevTools security guidance before running code on a signed-in page. [Terms and live access](../README.md#before-using-alexa-web) · [DevTools guidance](../README.md#quick-start)
+
 Leave the active logger tab open and running. Open a second signed-in Alexa Web tab at `https://alexa.amazon.com`, preferably in a separate window that lets you keep the logger visible. Open DevTools → Console in the second tab and paste the complete diagnostic script there. Pasting installs `thermostatDiagnostic`. Each command below sends a single diagnostic request when invoked. [Diagnostic script](thermostat-diagnostic.js)
 
 ```javascript

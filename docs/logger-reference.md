@@ -42,7 +42,7 @@ Heat and Cool have separate tracks and share the tooltip timestamp. Orange and b
 
 ### Recording continuity
 
-The chart, hover, coverage, and HVAC calculations use a common continuity rule. When both observations have recording metadata, they must share the same session and polling interval. The elapsed time can be at most that interval plus one minute. For custom intervals below one minute, the extra tolerance equals the interval. The resulting limits are **2, 6, and 11 minutes** for the GUI's one-, five-, and ten-minute settings. Stopping and starting creates a session boundary. Two observations without metadata use a two-minute limit by default. A pair with metadata on only one side forms a gap. Changing the interval for your next session leaves past continuity rules intact. [Comparison with CSV analysis](analysis.md#how-gap-rules-differ)
+The chart, hover, coverage, and HVAC calculations use a common continuity rule. When both observations have recording metadata, they must share the same session and polling interval. The elapsed time can be at most that interval plus one minute. For older recordings with intervals below one minute, the extra tolerance equals the recorded interval. The resulting limits are **2, 6, and 11 minutes** for the GUI's one-, five-, and ten-minute settings. Stopping and starting creates a session boundary. Two observations without metadata use a two-minute limit by default. A pair with metadata on only one side forms a gap. Changing the interval for your next session leaves past continuity rules intact. [Comparison with CSV analysis](analysis.md#how-gap-rules-differ)
 
 ## Privacy and storage
 
@@ -60,7 +60,7 @@ CSV export prefixes formula-like strings with an apostrophe before applying CSV 
 
 ## Advanced Console controls
 
-Use the Console API for custom polling intervals or recovery. Stop an active session before starting another. After its first successful save, `start()` can reuse the device on the same page. Otherwise it runs discovery, with a dashboard chooser if multiple devices qualify. Supply `endpointId` to choose explicitly. Data access methods return promises.
+Use the Console API for custom polling intervals or recovery. New recordings accept integer intervals from 60,000 to 2,147,483,647 milliseconds. The default is 60,000. An invalid interval is rejected before discovery or measurement requests. Older backups retain their original intervals, including intervals below one minute, and session IDs. Stop an active session before starting another. After its first successful save, `start()` can reuse the device on the same page. Otherwise it runs discovery, with a dashboard chooser if multiple devices qualify. Supply `endpointId` to choose explicitly. Data access methods return promises.
 
 | Command | Result |
 | --- | --- |
