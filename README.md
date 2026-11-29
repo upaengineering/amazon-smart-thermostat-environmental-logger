@@ -4,7 +4,7 @@ Record and review temperature, relative humidity, and primary heating and coolin
 
 ![Monitor showing recent temperature, humidity, heating, and cooling using synthetic readings](docs/images/dashboard-monitor.png)
 
-This independent, experimental open-source project uses an unofficial internal Alexa Web API. The logger is read-only and leaves thermostat settings and device controls untouched. Basic operation and the cooling `OFF` display were confirmed on a real Amazon Smart Thermostat. Cooling ON stages, transitions, and long-duration operation with this version remain unverified on hardware. [Verification history](docs/development.md#verification-history)
+This independent, experimental open-source project uses an unofficial internal Alexa Web API. The logger is read-only and leaves thermostat settings and device controls untouched. In the v1.0.0 live test, one Amazon Smart Thermostat recorded 1,097 observations over about 18 hours and 38 minutes with 99.46% gap-aware coverage. Heating transitioned between `OFF` and `STAGE_1`, and cooling reported `OFF` throughout. Cooling ON stages and transitions and heating `STAGE_2` and `STAGE_3` remain unverified on hardware. [Final live verification](docs/development.md#v100-final-live-verification)
 
 ## Why use this logger?
 
