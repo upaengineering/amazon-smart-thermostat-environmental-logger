@@ -31,7 +31,7 @@ This project is unaffiliated with Amazon. Read-only, noncommercial use alone doe
 - Keep the browser running and the Alexa Web tab open. You can close Developer Tools and minimize or close the logger dashboard.
 - Keep the computer awake. Disable automatic sleep and hibernation during recording. The display can turn off.
 - You can use other tabs. Browser tab suspension or throttling of background activity can leave gaps in the measurements.
-- Quitting the browser, closing the Alexa Web tab, or reloading that page ends recording. Saved measurements remain in the same browser profile.
+- During recording, Chrome can ask for confirmation before closing or reloading the Alexa Web tab or navigating away. Cancel to keep recording. Chrome requires an interaction with the page, such as selecting **Start logging**, and controls when the warning appears. Confirming the exit ends the session. Saved measurements remain in the same browser profile. [Recording lifecycle and browser limits](docs/logger-reference.md#page-exit-confirmation)
 
 **Windows** — In **Settings → System → Power & battery** (or **Power & sleep**), set sleep to **Never** while plugged in. If a hibernate timer is enabled, turn it off in **Power Options**.
 

@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
+const { getEventListeners } = require("node:events");
 const { test } = require("node:test");
 const { createLogger, parseResponse, toCsv } = require("../logger.js");
 
@@ -23,7 +24,7 @@ function fixture(fetch = async () => ok()) {
   let id = 0;
   let busy = false;
   const messages = [];
-  const browser = {
+  const browser = Object.assign(new EventTarget(), {
     console: { info: message => messages.push(message), warn: message => messages.push(message) },
     location: { origin: "https://alexa.amazon.com" },
     navigator: { locks: { request: async (_name, _options, callback) => {
@@ -39,7 +40,7 @@ function fixture(fetch = async () => ok()) {
     setTimeout: (callback, delay) => { timers.set(++id, { callback, delay }); return id; },
     clearTimeout: timer => timers.delete(timer),
     fetch,
-  };
+  });
   const read = () => JSON.parse(saved.get(key) ?? "[]");
   browser.testStorage = {
     count: async () => read().length,
@@ -61,6 +62,100 @@ function fire(timers, delay) {
   timers.delete(id);
   timer.callback();
 }
+
+test("guards the recording tab from the first poll through backoff and removes the guard on stop", async () => {
+  let calls = 0;
+  let now = 0;
+  let finishFirstPoll;
+  const { browser, timers } = fixture(async () => {
+    calls++;
+    if (calls === 1) return new Promise(resolve => { finishFirstPoll = resolve; });
+    if (calls === 2) throw new Error("Synthetic network failure");
+    return ok();
+  });
+  browser.performance.now = () => now;
+  const logger = createTestLogger(browser);
+  const listeners = () => getEventListeners(browser, "beforeunload").length;
+  assert.equal(listeners(), 0);
+  assert.equal(await logger.start(options), true);
+  assert.equal(logger.status().phase, "starting");
+  assert.equal(await logger.start(options), false);
+  assert.equal(listeners(), 1);
+
+  const event = new Event("beforeunload", { cancelable: true });
+  Object.defineProperty(event, "returnValue", { value: "", writable: true });
+  assert.equal(browser.dispatchEvent(event), false);
+  assert.equal(event.returnValue, true);
+  assert.equal(calls, 1);
+  finishFirstPoll(ok());
+  await flush();
+  assert.equal(logger.status().phase, "running");
+  assert.equal(listeners(), 1);
+
+  now = 60_000;
+  fire(timers, 60_000);
+  await flush();
+  assert.match(logger.status().lastError, /Backoff: retrying in 120 s/);
+  assert.equal(listeners(), 1);
+  now = 180_000;
+  fire(timers, 120_000);
+  await flush();
+  assert.equal(await logger.count(), 2);
+  assert.equal(listeners(), 1);
+  assert.equal(logger.stop(), true);
+  assert.equal(listeners(), 0);
+  await flush();
+
+  assert.equal(await logger.start(options), true);
+  assert.equal(listeners(), 1);
+  assert.equal(logger.stop(), true);
+  await flush();
+  assert.equal(listeners(), 0);
+});
+
+test("never registers the unload guard for a lock denial, failed storage check, or canceled start", async () => {
+  let requests = 0;
+  let finishStorageCheck;
+  const { browser } = fixture(async () => { requests++; return ok(); });
+  const logger = createTestLogger(browser);
+  const lockRequest = browser.navigator.locks.request;
+  browser.navigator.locks.request = async (_name, _options, callback) => callback(null);
+  assert.equal(await logger.start(options), false);
+  assert.equal(getEventListeners(browser, "beforeunload").length, 0);
+
+  browser.navigator.locks.request = lockRequest;
+  browser.testStorage.count = async () => { throw new Error("Synthetic storage check failure"); };
+  assert.equal(await logger.start(options), false);
+  assert.equal(getEventListeners(browser, "beforeunload").length, 0);
+
+  browser.testStorage.count = () => new Promise(resolve => { finishStorageCheck = resolve; });
+  const starting = logger.start(options);
+  assert.equal(getEventListeners(browser, "beforeunload").length, 0);
+  assert.equal(logger.stop(), true);
+  finishStorageCheck(0);
+  assert.equal(await starting, false);
+  assert.equal(getEventListeners(browser, "beforeunload").length, 0);
+  assert.equal(requests, 0);
+});
+
+test("cleans up the unload guard when authorization or a storage write fails", async () => {
+  for (const failure of ["auth", "storage"]) {
+    const { browser, timers } = fixture(async () => {
+      assert.equal(getEventListeners(browser, "beforeunload").length, 1);
+      return failure === "auth" ? { ...ok(), status: 401, ok: false } : ok();
+    });
+    if (failure === "storage") {
+      browser.testStorage.append = async () => { throw new Error("Synthetic write failure"); };
+    }
+    const logger = createTestLogger(browser);
+    assert.equal(await logger.start(options), true);
+    await flush();
+    assert.equal(logger.status().phase, "idle");
+    assert.match(logger.status().lastError, failure === "auth" ? /authorization failed/ : /Cannot save measurements/);
+    assert.equal(getEventListeners(browser, "beforeunload").length, 0);
+    assert.equal(timers.size, 0);
+  }
+});
 
 test("maps sensor values, units and unchanged sample timestamps", () => {
   const row = parseResponse(payload, timestamp);

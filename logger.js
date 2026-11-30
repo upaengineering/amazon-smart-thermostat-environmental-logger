@@ -3175,9 +3175,15 @@
       return true;
     }
 
+    function confirmBeforeUnload(event) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+
     function stopRun(run) {
       phase = "stopping";
       run.stopped = true;
+      browser.removeEventListener("beforeunload", confirmBeforeUnload);
       refreshPresentation();
       if (run.cancelDiscovery) {
         run.cancelDiscovery();
@@ -3409,6 +3415,7 @@
           throw error;
         }
         if (run.stopped) return;
+        browser.addEventListener("beforeunload", confirmBeforeUnload);
         await new Promise(resolve => {
           run.release = resolve;
           dashboardIntervalMs = intervalMs;
@@ -3422,6 +3429,7 @@
         lastError = error.message;
         report(lastError, "warn");
       }).finally(() => {
+        browser.removeEventListener("beforeunload", confirmBeforeUnload);
         current = null;
         phase = "idle";
         refreshPresentation();

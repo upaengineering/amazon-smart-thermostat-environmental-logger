@@ -10,6 +10,12 @@ On a first start, after reload, or after **Change thermostat**, the dashboard sh
 
 The dashboard stores its layout and selected range separately from the measurement history. It draws from saved measurements and local logger status. Hover over, click, or focus an information icon to see its definitions. Press **Escape** or click outside the tooltip to dismiss it.
 
+## Page exit confirmation
+
+Chrome can show its standard exit confirmation when you close, reload, or navigate away from the recording tab. The logger registers the warning after obtaining the Web Lock and checking storage. It stays registered while the first measurement is pending, between measurements, and during retries, including when the dashboard is minimized or closed. Canceling the exit keeps the same recording session. Stopping the logger or encountering an error that ends the session removes the warning.
+
+Chrome requires prior interaction with the page to show the dialog. Selecting **Start logging** counts as interaction. A Console-only start may require a click in the Alexa Web page. The browser controls the text and may suppress the warning, including on forced shutdown or a crash. Leaving the page ends the session. Measurements already saved in IndexedDB remain available after reload.
+
 ## Waveform Viewer
 
 The range presets are **1h**, **6h**, **12h**, **24h**, **3 days**, **7 days**, **30 days**, and **All**. The day presets use 72, 168, and 720 hours. Live view ends at the latest saved reading. Historical view keeps its time window fixed while the latest values, age, and saved count continue to update.

@@ -92,6 +92,21 @@ async function waitForText(page, id, text) {
 
 const startConsole = page => page.evaluate(id => roomLogger.start({ endpointId: id, intervalMs: 60_000 }), endpointId);
 
+const hasUnloadGuard = page => page.evaluate(() => {
+  const event = new Event("beforeunload", { cancelable: true });
+  Object.defineProperty(event, "returnValue", { value: "", writable: true });
+  return !window.dispatchEvent(event);
+});
+
+async function cancelTabClose(page) {
+  const dismissWarning = async () => {
+    const dialog = await page.waitForEvent("dialog", { timeout: 5_000 });
+    assert.equal(dialog.type(), "beforeunload");
+    await dialog.dismiss();
+  };
+  await Promise.all([dismissWarning(), page.close({ runBeforeUnload: true })]);
+}
+
 function completeList(...devices) {
   return { json: [{ data: { listEndpoints: {
     completeResult: true, paginationInfo: { nextToken: null },
@@ -607,6 +622,8 @@ test("reflects Console controls and rechecks exclusive ownership after another t
     assert.equal(await other.start.isDisabled(), true);
     assert.equal(await startConsole(observer), false);
     await waitForText(observer, "loggerFeedback", /storage is in use in another tab/);
+    assert.equal(await hasUnloadGuard(observer), false);
+    assert.equal(await hasUnloadGuard(owner), true);
     await observer.evaluate(() => roomLogger.hide());
     assert.match(await other.launcher.textContent(), /In use in another tab/);
 
@@ -658,6 +675,7 @@ test("shows backoff, authorization errors and persistent IndexedDB write errors"
     await page.clock.fastForward(241_000);
     await waitForText(page, "phase", /^Sign-in required$/);
     await waitForText(page, "loggerFeedback", /authorization failed .*401/);
+    assert.equal(await hasUnloadGuard(page), false);
     assert.equal(await view.host.locator("#phase").isVisible(), true);
     assert.equal(await view.host.locator("#loggerFeedback").isVisible(), true);
     await view.host.getByRole("button", { name: "Minimize dashboard" }).click();
@@ -680,6 +698,7 @@ test("shows backoff, authorization errors and persistent IndexedDB write errors"
     assert.equal(await startConsole(page), true);
     await waitForText(page, "phase", /^Storage error$/);
     await waitForText(page, "loggerFeedback", /Cannot save measurements to IndexedDB/);
+    assert.equal(await hasUnloadGuard(page), false);
     assert.equal(await view.host.locator("#phase").isVisible(), true);
     await view.host.getByRole("button", { name: "Minimize dashboard" }).click();
     assert.equal(await view.host.locator("#phase").isVisible(), true);
@@ -725,13 +744,63 @@ test("retains a successful selection after authorization fails and rediscovers o
   }, [200, 401, 200, 404, 200]);
 });
 
-test("reload ends recording and auto-display reads the saved measurements without polling", async () => {
+test("Chrome warns before the first reading and during backoff even with the dashboard closed", async () => {
+  let replyToFirstPoll;
+  const firstPoll = new Promise(resolve => { replyToFirstPoll = resolve; });
   await withControls(async (open, requests) => {
     const page = await open();
-    assert.equal(await startConsole(page), true);
+    const view = controls(page);
+    assert.equal(await hasUnloadGuard(page), false);
+    await Promise.all([
+      page.waitForRequest(request => request.method() === "POST"
+        && request.postDataJSON()?.[0]?.operationName === "ReadEnvironment"),
+      view.start.click(),
+    ]);
+    await waitForText(page, "phase", /^Starting…$/);
+    await cancelTabClose(page);
+    assert.equal(await page.evaluate(() => roomLogger.count()), 0);
+    replyToFirstPoll();
+    await waitForText(page, "total", /^1$/);
+    await view.host.getByRole("button", { name: "Minimize dashboard" }).click();
+    assert.equal(await hasUnloadGuard(page), true);
+    await view.host.getByRole("button", { name: "Close dashboard" }).click();
+    await view.launcher.waitFor();
+
+    await page.clock.fastForward(61_000);
+    await page.waitForFunction(selector => /Waiting to retry/.test(document.querySelector(selector)?.shadowRoot.textContent), launcher);
+    await cancelTabClose(page);
+    assert.equal(requests.polls, 2);
+    await page.clock.fastForward(121_000);
+    await page.waitForFunction(async () => await roomLogger.count() === 2);
+    assert.equal(requests.polls, 3);
+    await view.launcher.click();
+    await view.host.getByRole("button", { name: "Restore dashboard" }).click();
+    await view.stop.click();
+    await waitForText(page, "phase", /^Stopped$/);
+    assert.equal(await hasUnloadGuard(page), false);
+    const unexpectedDialogs = [];
+    page.on("dialog", async dialog => {
+      unexpectedDialogs.push(dialog.type());
+      await dialog.accept();
+    });
+    await page.reload();
+    assert.deepEqual(unexpectedDialogs, []);
+  }, [async route => { await firstPoll; return route.fulfill({ json: sample }); }, 503],
+  [completeList([endpointId, "Synthetic thermostat"])]);
+});
+
+test("accepting Chrome's reload warning ends recording and preserves saved measurements", async () => {
+  await withControls(async (open, requests) => {
+    const page = await open();
+    await controls(page).start.click();
     await waitForText(page, "total", /^1$/);
     const saved = await page.evaluate(() => roomLogger.data());
-    await page.reload();
+    const acceptWarning = async () => {
+      const dialog = await page.waitForEvent("dialog", { timeout: 5_000 });
+      assert.equal(dialog.type(), "beforeunload");
+      await dialog.accept();
+    };
+    await Promise.all([acceptWarning(), page.reload()]);
     assert.equal(await page.locator(dashboard).count(), 0);
     await page.addScriptTag({ path: script });
     await waitForText(page, "phase", /^Stopped$/);
@@ -739,7 +808,7 @@ test("reload ends recording and auto-display reads the saved measurements withou
     await page.clock.fastForward(600_000);
     assert.deepEqual(await page.evaluate(() => roomLogger.data()), saved);
     assert.deepEqual(requests, { controls: 0, polls: 1 });
-  });
+  }, [], [completeList([endpointId, "Synthetic thermostat"])]);
 });
 
 test("pasting on another origin gives guidance and leaves the page idle", async () => {
