@@ -889,17 +889,17 @@ test("announces the installed version and preserves an existing logger and histo
   vm.runInContext(script, context);
   const instance = browser.roomLogger;
   assert.equal(instance.version, "1.1.0");
-  assert.match(messages.at(-1), /v1\.0\.0 loaded.*Start logging/);
+  assert.match(messages.at(-1), /v1\.1\.0 loaded.*Start logging/);
   vm.runInContext(script, context);
   assert.equal(browser.roomLogger, instance);
-  assert.match(messages.at(-1), /v1\.0\.0 is already loaded/);
+  assert.match(messages.at(-1), /v1\.1\.0 is already loaded/);
   for (const [previous, label] of [[{ version: "0.9.2" }, "v0.9.2"], [{}, "unversioned"]]) {
     browser.roomLogger = previous;
     previous.stop = () => assert.fail("existing logger must not be stopped automatically");
     vm.runInContext(script, context);
     assert.equal(browser.roomLogger, previous);
     assert.ok(messages.at(-1).includes("Current: " + label));
-    assert.match(messages.at(-1), /v1\.0\.0.*stop.*reload Alexa Web/);
+    assert.match(messages.at(-1), /v1\.1\.0.*stop.*reload Alexa Web/);
   }
   assert.equal(saved.get(key), history);
 });
