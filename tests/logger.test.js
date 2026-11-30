@@ -888,7 +888,7 @@ test("announces the installed version and preserves an existing logger and histo
   const context = vm.createContext({ window: browser, TextEncoder });
   vm.runInContext(script, context);
   const instance = browser.roomLogger;
-  assert.equal(instance.version, "1.0.0");
+  assert.equal(instance.version, "1.1.0");
   assert.match(messages.at(-1), /v1\.0\.0 loaded.*Start logging/);
   vm.runInContext(script, context);
   assert.equal(browser.roomLogger, instance);
